@@ -47,7 +47,7 @@ when they update, installs new ones after a safety check, and switches them on a
 ## Install and run
 
 ```bat
-git clone https://github.com/<you>/orion.git
+git clone https://github.com/<you>/orion-gta6-mod-master.git
 cd orion
 py -3 -m pip install -r requirements.txt
 "Start Orion.cmd"
