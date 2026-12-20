@@ -8,7 +8,11 @@ when they update, installs new ones after a safety check, and switches them on a
 > anyone obtain them: you need your own legally owned copy of the game. Use mods at your own risk, and never
 > online where the rules forbid them.
 
-<!-- Screenshots: add a few images to docs/ and link them here, e.g. ![My mods](docs/my-mods.png) -->
+![My mods: every mod you track, its newest release and an on/off switch](docs/my-mods.jpg)
+
+![Settings: folders with Browse, Open and Auto-detect](docs/settings.jpg)
+
+<sub>Screenshots use example data.</sub>
 
 ## What it does
 
