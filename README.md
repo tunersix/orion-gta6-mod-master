@@ -1,4 +1,4 @@
-# Orion
+# Orion: GTA 6 Mod Master
 
 A small Windows mod manager for the GTA VI PC modding scene: it keeps track of the mods you have, tells you
 when they update, installs new ones after a safety check, and switches them on and off without deleting anything.
@@ -48,7 +48,7 @@ when they update, installs new ones after a safety check, and switches them on a
 
 ```bat
 git clone https://github.com/<you>/orion-gta6-mod-master.git
-cd orion
+cd orion-gta6-mod-master
 py -3 -m pip install -r requirements.txt
 "Start Orion.cmd"
 ```
