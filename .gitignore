@@ -1,0 +1,36 @@
+# Your own data: never commit it
+tracked.json
+config.json
+state/
+reports/
+backups/
+mod-backups/
+downloads/
+build/
+*.log
+*.tmp
+*.part
+*.bak
+*.off
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+lib/
+
+# Binaries and game files
+*.exe
+*.dll
+*.asi
+*.rpf
+*.zip
+*.7z
+*.rar
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

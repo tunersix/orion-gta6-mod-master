@@ -1,0 +1,41 @@
+{
+  "_help": "Example only. Orion makes its own tracked.json on first run and fills \"paths\" from Settings > Folders; you rarely edit it by hand. {name} in a path is replaced by that entry of \"paths\". Leave out what you don't have.",
+  "paths": {
+    "game": "C:\\Games\\GTA VI",
+    "runner": "C:\\Games\\Americas Launcher\\runners\\sources\\vodka\\target\\release",
+    "runner_source": "C:\\Games\\Americas Launcher\\runners\\sources\\vodka",
+    "larp_mods": "C:\\Games\\vodka\\mods",
+    "achievements_dir": "%LOCALAPPDATA%\\larp\\achievements",
+    "downloads": "C:\\Downloads",
+    "mod_backups": "C:\\Games\\mod-backups",
+    "americas_exe": "C:\\Games\\Americas Launcher\\AmericasLauncher.exe"
+  },
+  "mods": [
+    {
+      "name": "Some mod I'm watching",
+      "source": {"github": "owner/repo"},
+      "installed": {"type": "none", "label": "not installed (watching)"},
+      "how_to_update": "Watching only."
+    },
+    {
+      "name": "A gta6-mods.fr mod",
+      "source": {"gta6modsfr": "mod-slug"},
+      "installed": {"type": "none", "label": "not installed (watching)"},
+      "how_to_update": "Download it from its gta6-mods.fr page."
+    },
+    {
+      "name": "A mod installed with Orion",
+      "source": {"github": "owner/other-repo"},
+      "installed": {"type": "file_exists", "path": "{runner}\\plugins\\example.asi", "version": "1.0.0"},
+      "how_to_update": "Press Download & install here, or install the new zip with Install a mod.",
+      "toggle": {"store": "{mod_backups}\\installed\\A-mod-installed-with-Orion", "dest": "{runner}\\plugins"}
+    },
+    {
+      "name": "A runner mod switched by renaming",
+      "source": {"github": "owner/runner-mod"},
+      "installed": {"type": "file_version", "path": "{larp_mods}\\example.dll"},
+      "how_to_update": "It updates itself.",
+      "toggle": {"files": ["{larp_mods}\\example.dll"]}
+    }
+  ]
+}

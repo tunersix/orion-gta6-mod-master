@@ -1,0 +1,3 @@
+# keep the Vodka patch byte-exact (git apply needs its line endings)
+*.patch text eol=lf
+*.cmd text eol=crlf

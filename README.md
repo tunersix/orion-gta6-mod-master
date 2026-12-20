@@ -1,0 +1,135 @@
+# Orion
+
+A small Windows mod manager for the GTA VI PC modding scene: it keeps track of the mods you have, tells you
+when they update, installs new ones after a safety check, and switches them on and off without deleting anything.
+
+> **Unofficial fan tool.** Orion is not affiliated with, endorsed by or connected to Rockstar Games, Take-Two
+> Interactive, or any of the mod sites and projects it links to. It contains **no game files** and does not help
+> anyone obtain them: you need your own legally owned copy of the game. Use mods at your own risk, and never
+> online where the rules forbid them.
+
+<!-- Screenshots: add a few images to docs/ and link them here, e.g. ![My mods](docs/my-mods.png) -->
+
+## What it does
+
+- **My mods**: every mod you track, what's installed on this PC, its newest release, and a switch to turn it
+  on or off. Switching off renames a mod's files to `.off` (or moves them into your backups folder), so nothing
+  is ever deleted and switching on puts them back exactly.
+- **Install a mod**: pick a `.zip` / `.7z` / `.rar` / loose `.asi`, `.dll` or `.luau` (or paste a GitHub /
+  GTAHub link). Orion unpacks it into a staging folder, runs the **safety check**, and shows where every file
+  would go. Nothing is copied until you press Install, and nothing from a download is ever run. Updates keep
+  the old version in your backups folder and carry your changed `.ini` settings over.
+- **Update checks** for mods from GitHub, GTAHub (git.gtahub.st), gta6-mods.fr, vicemods6.com,
+  libertycity.net and runners' own Forgejo sites.
+- **Repos**: a combined, searchable list of new mods from all of those sites.
+- **Runner news**: newest releases of the runners/forks people actually use (PortWatch's community list).
+- **Achievement guard** (for the SumoNoir Achievements mod): when an online session reports every achievement
+  at once, Orion puts your real progress back when the game closes. Backups of every change are kept.
+- **Car packs and Vodka car support**: car packs (`patches.txt` + replacement files) are installed like any
+  other mod. They need a small patch to the Vodka runner, which Orion can re-apply and rebuild after a Vodka
+  update ("Restore car support"), and Orion warns you when an update dropped it. See
+  [patches/README.md](patches/README.md).
+- **VISE car-hook switch** (experimental): edits one byte pattern in VISE's profile so SixM can register cars;
+  VISE's own car spawning is off while it's applied.
+- **"Install with 6Mods" links**: optionally, gta6-mods.fr's install button can hand the mod to Orion (you still
+  pass the site's human check in your browser; Orion then downloads the one file the site offers and scans it).
+
+## Requirements
+
+- Windows 10 or 11 (Orion uses Windows APIs throughout; it does not run elsewhere).
+- Python 3.10 or newer (3.12 recommended) from python.org, with the `py` launcher.
+- [pywebview](https://pywebview.flowrl.com/) (installed from `requirements.txt`) and the Microsoft Edge
+  WebView2 runtime (already on Windows 11 and on up-to-date Windows 10).
+- Microsoft Defender (built into Windows) for the safety check.
+- Optional: [7-Zip](https://www.7-zip.org/) for `.7z` / `.rar` mods.
+- Optional, only for **Restore car support**: Git, Rust (rustup / cargo) and Vodka's source folder.
+
+## Install and run
+
+```bat
+git clone https://github.com/<you>/orion.git
+cd orion
+py -3 -m pip install -r requirements.txt
+"Start Orion.cmd"
+```
+
+On the first start Orion opens **Settings > Folders**. Press **Auto-detect** (it finds a running `vodka.exe`, the
+usual Americas Launcher layout, the game folder next to it, the achievements folder and your Downloads folder),
+then set anything it missed with **Browse**. Each folder shows a plain check ("levels.rpf isn't in this folder",
+"vodka.exe found (0.8.1)", ...). Nothing goes online until the game or runner folder is set.
+
+To get a desktop shortcut: `pyw -3 app\Orion.pyw --make-shortcut`. Settings can also make Orion start with Windows
+(minimized to the taskbar) and register the "Install with 6Mods" links.
+
+### Command line
+
+Everything also works without the window:
+
+```bat
+py -3 gta6tools.py                 & rem list of commands
+py -3 gta6tools.py paths           & rem show the folders and whether they look right
+py -3 gta6tools.py paths detect    & rem fill in what can be found automatically
+py -3 gta6tools.py paths set runner "C:\Games\...\target\release"
+py -3 gta6tools.py updates         & rem check your mods (writes reports\updates.html)
+py -3 gta6tools.py newmods         & rem look for new gameplay mods
+py -3 gta6tools.py watch https://github.com/owner/mod
+py -3 gta6tools.py achievements fix
+```
+
+## Configuration
+
+All of it is in the app (Settings). Under the hood:
+
+| File | What's in it |
+| --- | --- |
+| `tracked.json` | Your folders (`paths`) and your mod list (`mods`). Made on first run. See `tracked.example.json` for the format. |
+| `state\settings.json` | App settings. Tokens and keys are stored encrypted with Windows DPAPI (readable only by your Windows account). |
+| `state\`, `reports\`, `backups\`, `mod-backups\` | Caches, logs, install staging, backups of everything Orion changes. |
+
+They live next to `gta6tools.py`, or in the folder named by the `ORION_HOME` environment variable. All of them are
+in `.gitignore`: never commit them (your mod list and paths are personal).
+
+Folder settings (`paths`): `game`, `runner` (the folder with `vodka.exe`), `larp_mods` (the runner's own `.dll`
+mod folder), `achievements_dir`, `downloads`, `mod_backups`, `runner_source` (optional, for car support),
+`americas_exe` (optional). Environment variables like `%LOCALAPPDATA%` work in them.
+
+Optional keys (Settings > Keys, or environment variables of the same name):
+
+- `GITHUB_TOKEN`: raises GitHub's limit from 60 to 5,000 requests an hour. A fine-grained token with **no**
+  permissions is enough.
+- `VIRUSTOTAL_API_KEY`, `MALWAREBAZAAR_AUTH_KEY`: hash lookups during the safety check.
+
+Settings also has the update-check interval, a switch per site, and the minimum PortWatch testers for runner news.
+
+## Safety model
+
+See [SECURITY.md](SECURITY.md). In short: Orion never runs anything from a download; every install is shown to you
+first; Microsoft Defender scans every download and what it unpacks to; program files are inspected for things a
+game mod has no reason to do (internet access, starting programs, autostart entries, reading browser data,
+injecting into other programs, packing); and every change is reversible from backups.
+
+## Being a good citizen of the mod sites
+
+- Requests to each site are spaced out (1 to 2 seconds between pages on the mod sites; GitHub searches 6.5 s apart,
+  and repeat GitHub checks use ETags so they don't count against the limit).
+- It identifies itself with a generic User-Agent (`Orion/<version>`), with no personal details.
+- **vicemods6.com**: only the sitemap and public mod pages are read. `/api/` and `/files/` are never requested
+  (the site's robots rules); downloads open in your browser.
+- **libertycity.net**: only the public listing and file pages; its `/go/` download redirects are never followed by
+  Orion; downloads open in your browser.
+- **gta6-mods.fr**: its public WordPress REST list and mod pages. Downloads sit behind a Cloudflare human check:
+  Orion never tries to get past it. It opens the download page in your browser (and picks the file up from your
+  Downloads folder), or receives the one-time link the site's own "Install with 6Mods" button creates after you pass
+  the check.
+- GitHub release files are downloaded only from github.com / git.gtahub.st over HTTPS, 1 GB at most.
+- Each site can be switched off in Settings.
+
+## Uninstalling
+
+Turn off "Start with Windows" and "Install with 6Mods" links in Settings, then delete the folder. Your mods stay
+as they are; their kept copies are in your backups folder.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The Vodka patch in `patches/` is GPL-3.0-or-later, like Vodka itself
+(see [patches/README.md](patches/README.md)).

@@ -1,0 +1,868 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Orion</title>
+<style>
+:root{
+  --bg:#121419; --panel:#1a1d24; --panel2:#20242d; --line:#2a2f3a; --text:#e7e9ee; --muted:#9aa0aa; --dim:#6f7682;
+  --gold:#f0c46c; --pink:#ff5fa2; --orange:#ffb454; --teal:#3fd0c9; --green:#7ad48a; --red:#ff6b6b; --blue:#7fb6ff;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,Arial,sans-serif}
+body{display:flex;flex-direction:column;overflow:hidden}
+a{color:var(--blue);text-decoration:none} a:hover{text-decoration:underline}
+button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:#3a4150;background:#262b35} button:disabled{opacity:.45;cursor:default}
+button.primary{background:linear-gradient(90deg,#ff5fa2,#ffb454);color:#1a1012;border:0;font-weight:600}
+button.primary:hover{filter:brightness(1.08)} button.small{padding:3px 9px;font-size:12.5px}
+button.ghost{background:transparent} button.danger{border-color:#5a2a30;color:#ffb3b3}
+input[type=text],input[type=number]{font:inherit;color:var(--text);background:#0f1115;border:1px solid var(--line);border-radius:7px;padding:6px 10px;outline:none}
+input[type=text]:focus,input[type=number]:focus{border-color:#4a5262}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px 12px;border-bottom:1px solid var(--line);position:relative}
+header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:linear-gradient(90deg,#ff5fa2,#ffb454 40%,#3fd0c9)}
+.brand{display:flex;align-items:center;gap:12px}
+.logo{width:34px;height:34px;border-radius:50%;background:linear-gradient(180deg,#ffb454 0%,#ff5fa2 70%);position:relative;overflow:hidden;box-shadow:0 0 18px rgba(255,95,162,.35)}
+.logo::after{content:"";position:absolute;left:0;right:0;top:55%;bottom:0;background:repeating-linear-gradient(180deg,transparent 0 3px,var(--bg) 3px 5px)}
+h1{font-size:18px;margin:0;letter-spacing:.2px} .sub{color:var(--muted);font-size:12.5px}
+.hdr-right{display:flex;align-items:center;gap:10px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--muted);font-size:12.5px}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--dim)} .pill.on .dot{background:var(--green);box-shadow:0 0 8px var(--green)} .pill.on{color:var(--text)}
+nav{display:flex;gap:4px;padding:10px 22px 0;border-bottom:1px solid var(--line)}
+nav button{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px 14px 10px;color:var(--muted)}
+nav button:hover{background:transparent;color:var(--text)} nav button.active{color:var(--text);border-bottom-color:var(--gold)}
+.badge{display:inline-block;min-width:18px;padding:0 6px;margin-left:4px;border-radius:999px;background:var(--pink);color:#160b10;font-size:11px;font-weight:700;line-height:18px;text-align:center}
+.badge:empty{display:none} .badge.warn{background:var(--orange)}
+main{flex:1;overflow:auto;padding:18px 22px 26px}
+section{display:none;max-width:1180px;margin:0 auto} section.active{display:block}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:14px}
+.toolbar h2{font-size:17px;margin:0 6px 0 0} .toolbar .grow{flex:1}
+.when{color:var(--muted);font-size:12.5px} .prog{color:var(--gold);font-size:12.5px}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid rgba(240,196,108,.3);border-top-color:var(--gold);border-radius:50%;animation:sp 0.8s linear infinite;vertical-align:-2px;margin-right:6px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.summary{margin:0 0 12px;font-size:15px}
+.ok{color:var(--green)} .up{color:var(--orange)} .watch{color:var(--muted)} .bad{color:var(--red)}
+.list{display:flex;flex-direction:column;gap:8px}
+.row{display:grid;grid-template-columns:minmax(170px,1.2fr) minmax(130px,1fr) minmax(170px,1.3fr) 150px auto;gap:12px;align-items:start;
+  background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+.row.hl{border-color:#5a4520;background:linear-gradient(90deg,rgba(255,180,84,.07),var(--panel) 40%)}
+.row .name{font-weight:600} .row .lbl{color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+.row .how{color:var(--muted);font-size:12.5px;margin-top:3px} .row .acts{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.chip{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);background:var(--panel2)}
+.chip.up{color:var(--orange);border-color:#5a4520} .chip.ok{color:var(--green);border-color:#244a2e} .chip.bad{color:var(--red);border-color:#5a2a30} .chip.watch{color:var(--muted)}
+.meta{color:var(--muted);font-size:12px} .note{color:var(--muted);font-size:12.5px}
+.mrow{grid-template-columns:44px minmax(170px,1.2fr) minmax(130px,1fr) minmax(170px,1.3fr) 150px auto}
+.mrow.isoff{opacity:.6} .mrow.isoff:hover{opacity:.9} .swcell{padding-top:2px} .swcell .switch{display:block}
+.dlrow{display:flex;gap:10px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 12px} .dlrow .grow{flex:1} .dlrow .name{font-weight:600}
+.plan{background:#14171d;border:1px solid #244a2e;border-radius:10px;padding:12px 14px;margin:12px 0} .plan.bad{border-color:#5a4520}
+.scan{border-radius:8px;padding:9px 12px;margin:0 0 10px;border:1px solid} .scan b{font-size:14px} .scan ul{margin:6px 0 0;padding-left:18px} .scan li{margin:2px 0}
+.scan.safe{background:rgba(122,212,138,.07);border-color:#244a2e} .scan.safe b{color:var(--green)}
+.scan.caution{background:rgba(255,180,84,.08);border-color:#5a4520} .scan.caution b{color:var(--orange)}
+.scan.danger{background:rgba(255,90,100,.10);border-color:#7a2a33} .scan.danger b{color:var(--red)}
+.scan .f{color:var(--muted)} .scan details{margin-top:4px}
+.ghead{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px;margin:16px 2px 8px;font-weight:600} .ghead .n{margin-left:8px;color:var(--dim)}
+select{font:inherit;color:var(--text);background:#0f1115;border:1px solid var(--line);border-radius:7px;padding:5px 8px}
+.switch input:disabled+span{opacity:.4;cursor:default}
+details.notes{grid-column:1/-1;margin-top:2px} details.notes summary{color:var(--muted);font-size:12.5px;cursor:pointer}
+.notes pre{white-space:pre-wrap;font:12.5px/1.5 "Segoe UI",system-ui,sans-serif;color:#c9ced8;background:#14171d;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0 0;max-height:280px;overflow:auto}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:14px 0}
+.panel h3{margin:0 0 8px;font-size:15px}
+.watchform{display:flex;gap:8px;flex-wrap:wrap} .watchform input{flex:1;min-width:240px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chips button{border-radius:999px;padding:4px 12px;font-size:13px} .chips button.on{background:#2c2418;border-color:#6b5426;color:var(--gold)}
+.chips .n{color:var(--muted);margin-left:4px;font-size:12px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.card.unread{border-color:#6b3b55;box-shadow:inset 3px 0 0 var(--pink)}
+.card.dimmed{opacity:.55}
+.card .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .card .title{font-weight:600;font-size:15px}
+.tag{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.4px;padding:1px 6px;border-radius:4px;text-transform:uppercase}
+.tag.new{background:var(--pink);color:#160b10} .tag.mine{background:var(--teal);color:#06201f} .tag.src{background:#262b35;color:var(--muted)} .tag.trk{background:#2c2418;color:var(--gold)}
+.card .desc{color:#cfd3db;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden} .card .topics{color:var(--dim);font-size:12px}
+.card .acts{display:flex;gap:6px;margin-top:auto;padding-top:4px}
+.card .pic{display:block;margin:-12px -14px 2px;height:120px;border-radius:10px 10px 0 0;overflow:hidden;background:#11141a}
+.card .pic img{width:100%;height:100%;object-fit:cover;display:block}
+.stats{display:flex;gap:6px;flex-wrap:wrap}
+.stat{background:#14171d;border:1px solid var(--line);border-radius:7px;padding:4px 9px;font-size:12px;color:var(--muted)} .stat b{color:var(--text);font-weight:600}
+.big{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin-bottom:6px}
+.big .tile{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.big .tile .v{font-size:30px;font-weight:700;line-height:1.1} .big .tile .k{color:var(--muted);font-size:12.5px}
+.alert{border-radius:10px;padding:12px 14px;margin:12px 0;border:1px solid}
+.alert.warn{background:rgba(255,180,84,.08);border-color:#5a4520} .alert.good{background:rgba(122,212,138,.07);border-color:#244a2e}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.setting{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)} .setting:last-child{border-bottom:0}
+.setting .txt{flex:1} .setting .txt div{color:var(--muted);font-size:12.5px}
+.switch{position:relative;width:40px;height:22px;flex:0 0 auto;margin-top:2px}
+.switch input{opacity:0;width:0;height:0} .switch span{position:absolute;inset:0;background:#2a2f3a;border-radius:999px;transition:.15s;cursor:pointer}
+.switch span::before{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#cfd3db;transition:.15s}
+.switch input:checked+span{background:linear-gradient(90deg,#ff5fa2,#ffb454)} .switch input:checked+span::before{transform:translateX(18px);background:#fff}
+.empty{color:var(--muted);text-align:center;padding:50px 10px;border:1px dashed var(--line);border-radius:12px}
+footer{display:flex;gap:14px;align-items:center;padding:7px 22px;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
+footer .grow{flex:1} footer button{padding:2px 9px;font-size:12px;background:transparent}
+#toasts{position:fixed;right:18px;bottom:44px;display:flex;flex-direction:column;gap:8px;z-index:9;max-width:420px}
+.toast{background:#22262f;border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:9px;padding:10px 14px;box-shadow:0 8px 24px rgba(0,0,0,.4);animation:tin .2s ease-out}
+.toast.good{border-left-color:var(--green)} .toast.bad{border-left-color:var(--red)} .toast.warn{border-left-color:var(--orange)}
+@keyframes tin{from{transform:translateY(8px);opacity:0}}
+html{border:1px solid #2a2f3a} html.maxed{border:0}
+header{user-select:none;cursor:default}
+.wbtns{display:flex;align-self:stretch;margin:-14px -22px -12px 6px}
+.wbtns button{width:46px;border:0;border-radius:0;background:transparent;color:var(--muted);padding:0;display:flex;align-items:center;justify-content:center}
+.wbtns button:hover{background:#262b35;color:var(--text)} .wbtns button.x:hover{background:#c42b1c;color:#fff}
+.wbtns svg{width:11px;height:11px;stroke:currentColor;stroke-width:1.1;fill:none}
+.edge{position:fixed;z-index:50} html.maxed .edge{display:none}
+.edge.n{top:0;left:8px;right:8px;height:5px;cursor:ns-resize} .edge.s{bottom:0;left:8px;right:8px;height:5px;cursor:ns-resize}
+.edge.w{left:0;top:8px;bottom:8px;width:5px;cursor:ew-resize} .edge.e{right:0;top:8px;bottom:8px;width:5px;cursor:ew-resize}
+.edge.nw{left:0;top:0;width:8px;height:8px;cursor:nwse-resize} .edge.se{right:0;bottom:0;width:10px;height:10px;cursor:nwse-resize}
+.edge.ne{right:0;top:0;width:8px;height:8px;cursor:nesw-resize} .edge.sw{left:0;bottom:0;width:8px;height:8px;cursor:nesw-resize}
+.modal{position:fixed;inset:0;background:rgba(5,6,9,.62);display:none;align-items:center;justify-content:center;z-index:40}
+.modal.on{display:flex} .modal .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;max-width:620px;max-height:84vh;overflow:auto;padding:18px 22px;box-shadow:0 16px 48px rgba(0,0,0,.5)}
+.modal h3{margin:0 0 10px} .modal p,.modal li{color:#c9ced8;font-size:13.5px} .modal ol{padding-left:20px;margin:6px 0} .modal li{margin:3px 0}
+button.info{width:26px;height:26px;padding:0;border-radius:50%;font-weight:700;font-family:Georgia,serif;font-style:italic}
+.setting.folder .txt{min-width:0} .fpath{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap} .fpath input{flex:1;min-width:260px}
+.fmsg{font-size:12.5px;margin-top:4px} .fmsg.ok{color:var(--green)} .fmsg.up{color:var(--orange)} .fmsg.bad{color:var(--red)}
+input[type=password]{font:inherit;color:var(--text);background:#0f1115;border:1px solid var(--line);border-radius:7px;padding:6px 10px;outline:none}
+.srcgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:4px 16px}
+::-webkit-scrollbar{width:11px} ::-webkit-scrollbar-thumb{background:#2a2f3a;border-radius:8px;border:3px solid var(--bg)}
+</style>
+</head>
+<body>
+<header id="hdr">
+  <div class="brand"><div class="logo"></div><div><h1>Orion</h1><div class="sub" id="sub">Loading...</div></div></div>
+  <div class="hdr-right">
+    <span class="pill" id="gamePill"><span class="dot"></span><span id="gameTxt">Game closed</span></span>
+    <button data-act="americas" id="americasBtn" style="display:none">Open Americas Launcher</button>
+    <div class="wbtns">
+      <button data-act="win-min" title="Minimize"><svg viewBox="0 0 11 11"><path d="M0 5.5h11"/></svg></button>
+      <button data-act="win-max" title="Maximize"><svg viewBox="0 0 11 11" id="maxIcon"><rect x=".5" y=".5" width="10" height="10"/></svg></button>
+      <button data-act="win-close" class="x" title="Close"><svg viewBox="0 0 11 11"><path d="M0 0l11 11M11 0L0 11"/></svg></button>
+    </div>
+  </div>
+</header>
+<nav id="tabs">
+  <button data-tab="updates">My mods<span class="badge warn" id="b-updates"></span></button>
+  <button data-tab="mods">Repos<span class="badge" id="b-mods"></span></button>
+  <button data-tab="runners">Runner news<span class="badge" id="b-runners"></span></button>
+  <button data-tab="settings">Settings</button>
+</nav>
+<main>
+  <section id="tab-updates"></section>
+  <section id="tab-mods"></section>
+  <section id="tab-runners"></section>
+  <section id="tab-ach"></section>
+  <section id="tab-settings"></section>
+</main>
+<footer>
+  <span id="rate"></span><span class="grow"></span>
+  <button data-act="open-path" data-which="mods">Mods folder</button>
+  <button data-act="open-path" data-which="runner">Runner folder</button>
+  <button data-act="open-path" data-which="game">Game folder</button>
+  <button data-act="open-path" data-which="tools">Orion data folder</button>
+</footer>
+<div id="toasts"></div>
+<div class="modal" id="modal" onclick="if(event.target===this)this.classList.remove('on')"><div class="box"><div id="modalBody"></div><div class="btns" id="modalBtns" style="justify-content:flex-end"></div></div></div>
+<div class="edge n" data-edge="n"></div><div class="edge s" data-edge="s"></div><div class="edge w" data-edge="w"></div><div class="edge e" data-edge="e"></div>
+<div class="edge nw" data-edge="nw"></div><div class="edge ne" data-edge="ne"></div><div class="edge sw" data-edge="sw"></div><div class="edge se" data-edge="se"></div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const CATS = [["all","All"],["gameplay","Gameplay"],["qol","Quality of life, audio, visuals"],["menu","Menus & trainers"],["multiplayer","Multiplayer"],["tool","Tools & loaders"],["other","Other"]];
+const JOB_TABS = {updates:"updates", mods:"mods", runners:"runners"};
+let A = null;
+const S = {tab: localStorage.getItem("tab") || "updates", cat: "all", q: "", view: localStorage.getItem("view") || "new", keep: new Set(), onlyNew: false, showHidden: false,
+           busy: [], progress: {}, instOpen: false, instBusy: false, plan: null, downloads: null, mq: "", sort: localStorage.getItem("sort") || "recent", onlyUps: false, toggling: false, game: false, updates: null, mods: null, runners: null, ach: null, settings: {}, startup: false,
+           catalog: null, folders: null, links: "off", paths: {}, rsrc: localStorage.getItem("rsrc") || "all", rkind: "", csub: "", cq: "", csort: localStorage.getItem("csort") || "updated", awaitDl: null, pollN: 0};
+
+function ago(iso){
+  if(!iso) return "never";
+  const s = (Date.now() - new Date(iso).getTime())/1000;
+  if(s < 60) return "just now"; if(s < 3600) return Math.round(s/60)+" min ago";
+  if(s < 86400) return Math.round(s/3600)+" h ago"; const d = Math.round(s/86400); return d === 1 ? "yesterday" : d+" days ago";
+}
+const fdate = iso => iso ? new Date(iso).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"}) : "";
+const hoursOld = iso => iso ? (Date.now() - new Date(iso).getTime())/3600000 : 1e9;
+
+function toast(msg, kind="info", ms=5200){
+  if(!msg) return;
+  const t = document.createElement("div"); t.className = "toast "+kind; t.textContent = msg;
+  $("#toasts").appendChild(t); setTimeout(() => t.remove(), ms);
+}
+async function call(name, ...args){
+  try { return await A[name](...args); } catch(e){ toast("Something went wrong: "+e, "bad"); return null; }
+}
+
+// ------------------------------------------------------------------ tabs
+function showTab(t){
+  if(t === "repos") t = "mods";
+  if(!document.querySelector(`nav button[data-tab="${t}"]`)) t = "updates";
+  S.tab = t; localStorage.setItem("tab", t);
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === t));
+  document.querySelectorAll("main section").forEach(s => s.classList.toggle("active", s.id === "tab-"+t));
+}
+function toolbar(title, job, checked, extra=""){
+  const busy = S.busy.includes(job);
+  return `<div class="toolbar"><h2>${title}</h2>
+    <button class="primary" data-act="refresh" data-job="${job}" ${busy?"disabled":""}>${busy?'<span class="spin"></span>Checking':"Refresh"}</button>
+    <span class="when" id="when-${job}">Checked ${ago(checked)}</span>
+    <span class="prog" id="prog-${job}">${esc(S.progress[job]||"")}</span><span class="grow"></span>${extra}</div>`;
+}
+
+// ------------------------------------------------------------------ repos: every mod from every source, New or Everything
+const SOURCES = [["all","All sources"],["GitHub","GitHub"],["GTAHub","GTAHub"],["gta6-mods.fr","gta6-mods.fr"],["vicemods6","vicemods6"],["libertycity.net","libertycity.net"]];
+const CSORTS = [["updated","Recently updated"],["popular","Most popular"],["created","Newest"],["name","Name"]];
+// GitHub/GTAHub mods are sorted into gta6-mods.fr's categories so one set of chips covers every source
+const KIND = {gameplay:["Scripts","Gameplay"], menu:["Scripts","Trainer"], qol:["Scripts","Quality of life"], multiplayer:["Scripts","Multiplayer"], tool:["Tools",""], other:["Miscellaneous",""]};
+const kindOf = x => x.site_cat || (KIND[x.cat] || ["Miscellaneous"])[0];
+const subOf = x => x.sub && x.sub.length ? x.sub : (!x.site_cat && KIND[x.cat] && KIND[x.cat][1] ? [KIND[x.cat][1]] : []);
+const pic = x => x.thumb ? `<a class="pic" href="${esc(x.url)}" data-act="mod-open" data-key="${esc(x.key)}"><img loading="lazy" referrerpolicy="no-referrer" src="${esc(x.thumb)}" alt="" onerror="this.parentNode.remove()"></a>` : "";
+const chip = (act, attr, val, on, label, count, extra="") => `<button class="${on?"on":""}" data-act="${act}" data-${attr}="${esc(val)}">${esc(label)}<span class="n">${count}${extra}</span></button>`;
+function inView(x){ return (S.showHidden || !x.hidden_by_you) && (S.view !== "new" || x.unread || S.keep.has(x.key)); }
+function renderMods(){
+  const m = S.mods, el = $("#tab-mods"); if(!el) return;
+  const unreadAll = m ? m.items.filter(x => x.unread && !x.hidden_by_you).length : 0;
+  let h = toolbar("Repos", "mods", m && m.checked,
+     unreadAll ? `<button data-act="mods-read-all">Mark all as seen (${unreadAll})</button>` : "");
+  if(!m){ el.innerHTML = h + '<div class="empty">No search yet. Press Refresh (it takes about a minute).</div>'; return badges(); }
+  const pool = m.items.filter(inView);
+  const n = {all: pool.length}; pool.forEach(x => n[x.source] = (n[x.source]||0) + 1);
+  if(S.rsrc !== "all" && !n[S.rsrc]) S.rsrc = "all";
+  const inSrc = pool.filter(x => S.rsrc === "all" || x.source === S.rsrc);
+  const kinds = {}; inSrc.forEach(x => { const k = kindOf(x); kinds[k] = (kinds[k]||0) + 1; });
+  if(S.rkind && !kinds[S.rkind]){ S.rkind = ""; S.csub = ""; }
+  const subs = {}; if(S.rkind) inSrc.filter(x => kindOf(x) === S.rkind).forEach(x => subOf(x).forEach(s => subs[s] = (subs[s]||0) + 1));
+  const allN = m.items.filter(x => S.showHidden || !x.hidden_by_you).length;
+  h += `<div class="toolbar"><div class="chips">${chip("view","view","new",S.view==="new","New",unreadAll)}${chip("view","view","all",S.view==="all","Everything",allN)}</div>
+    <input type="text" id="modQ" placeholder="Search ${S.rsrc === "all" ? "every source" : esc(S.rsrc)}..." value="${esc(S.q)}" style="width:240px">
+    <div class="chips">${SOURCES.filter(([k]) => n[k] || k === "all").map(([k,l]) => chip("rsrc","src",k,S.rsrc===k,l,n[k]||0)).join("")}</div>
+    <select id="catSort">${CSORTS.map(([k,l]) => `<option value="${k}" ${S.csort===k?"selected":""}>${l}</option>`).join("")}</select>
+    <label class="note"><input type="checkbox" id="showHidden" ${S.showHidden?"checked":""}> Show hidden</label></div>`;
+  h += `<div class="chips" style="margin:-4px 0 8px">${chip("rkind","kind","",!S.rkind,"Every kind",inSrc.length)}${Object.entries(kinds).sort((a,b)=>b[1]-a[1]).map(([k,c]) => chip("rkind","kind",k,S.rkind===k,k,c)).join("")}</div>`;
+  const subList = Object.entries(subs).sort((a,b) => b[1]-a[1]);
+  if(subList.length > 1) h += `<div class="chips" style="margin:0 0 8px">${chip("csub","sub","",!S.csub,"All "+S.rkind.toLowerCase(),inSrc.filter(x => kindOf(x) === S.rkind).length)}${subList.map(([k,c]) => chip("csub","sub",k,S.csub===k,k,c)).join("")}</div>`;
+  const hid = m.hidden || {};
+  h += `<div class="note" style="margin:4px 0 12px">Download &amp; check: GitHub and GTAHub mods download straight away; gta6-mods.fr, vicemods6 and libertycity.net open the mod's page in your browser (those sites want a person to download) and the app picks the file up from Downloads. The safety check runs before anything is installed.
+    Left out: ${hid.runner||0} runners (see Runner news), ${(hid.fork||0)+(hid.mirror||0)+(hid.archived||0)} forks or copies, ${hid.spam||0} spam-looking.${(m.problems||[]).length ? ` <span class="bad">Problems: ${esc(m.problems.join("; "))}</span>` : ""}</div>`;
+  h += '<div class="cards" id="modList"></div>';
+  el.innerHTML = h;
+  renderModList();
+  badges();
+}
+function renderModList(){
+  const list = $("#modList"); if(!list || !S.mods) return;
+  const words = S.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const pop = x => x.downloads != null && x.source === "gta6-mods.fr" ? x.downloads : (x.stars||0) * 50;
+  const key = {updated: x => -new Date(x.updated), created: x => -new Date(x.created || x.updated), popular: x => -pop(x), name: x => x.name.toLowerCase()}[S.csort] || (x => -new Date(x.updated));
+  const xs = S.mods.items.filter(x => inView(x) && (S.rsrc === "all" || x.source === S.rsrc) && (!S.rkind || kindOf(x) === S.rkind) && (!S.csub || subOf(x).includes(S.csub))
+                                   && (!words.length || (t => words.every(w => t.includes(w)))((x.name+" "+x.owner+" "+x.description+" "+(x.topics||[]).join(" ")+" "+subOf(x).join(" ")).toLowerCase())))
+                         .sort((a,b) => { const ka = key(a), kb = key(b); return ka < kb ? -1 : ka > kb ? 1 : 0; });   // a fixed order: opening one doesn't move it
+  const empty = S.view === "new" && !S.mods.items.some(x => x.unread && !x.hidden_by_you)
+    ? 'Nothing new since you last looked. <a href="#" data-act="view" data-view="all">Show everything</a>' : "Nothing here.";
+  list.innerHTML = xs.length ? xs.slice(0, 300).map(x => `
+    <div class="card ${x.unread?"unread":""} ${x.hidden_by_you?"dimmed":""}">${pic(x)}
+      <div class="top"><span class="title"><a href="${esc(x.url)}" data-act="mod-open" data-key="${esc(x.key)}">${esc(x.name)}</a></span>
+        ${x.unread?'<span class="tag new">New</span>':""}${x.tracked?'<span class="tag trk">On your list</span>':""}<span class="tag src">${esc(x.source)}</span><span class="tag src">${esc(kindOf(x))}</span>${subOf(x).map(s => `<span class="tag src">${esc(s)}</span>`).join("")}</div>
+      ${x.description && x.description !== [x.site_cat,...(x.sub||[])].join(", ") ? `<div class="desc">${esc(x.description)}</div>` : ""}
+      ${x.source !== "gta6-mods.fr" && (x.topics||[]).length ? `<div class="topics">${esc(x.topics.slice(0,8).join(" · "))}</div>` : ""}
+      <div class="meta">${x.owner ? "by "+esc(x.owner)+" · " : ""}updated ${ago(x.updated)} · ${x.source === "gta6-mods.fr" ? (x.downloads||0).toLocaleString()+" downloads · "+(x.likes||0)+" ♥" : (x.source === "GitHub" || x.source === "GTAHub" ? (x.stars||0)+" ★" : esc(x.source))}${(x.also||[]).map(a => ` · <a href="${esc(a.url)}" data-act="open-url" data-url="${esc(a.url)}">also on ${esc(a.source)}</a>`).join("")}</div>
+      <div class="acts">
+        <button class="small" data-act="cat-dl" data-url="${esc(x.url)}" data-name="${esc(x.name)}" ${S.instBusy||S.awaitDl?"disabled":""}>Download &amp; check</button>
+        ${x.tracked ? "" : `<button class="small ghost" data-act="cat-watch" data-url="${esc(x.url)}" data-name="${esc(x.name)}">Watch</button>`}
+        ${x.unread ? `<button class="small ghost" data-act="mod-read" data-key="${esc(x.key)}">Seen</button>` : ""}
+        <button class="small ghost" data-act="mod-hide" data-key="${esc(x.key)}" data-hide="${x.hidden_by_you?0:1}">${x.hidden_by_you?"Unhide":"Hide"}</button>
+      </div>
+    </div>`).join("") + (xs.length > 300 ? `<div class="empty" style="grid-column:1/-1">Showing 300 of ${xs.length}: search or pick a kind to narrow it down.</div>` : "")
+    : `<div class="empty" style="grid-column:1/-1">${empty}</div>`;
+}
+const renderCatalog = renderMods, renderCatList = renderModList;
+
+// ------------------------------------------------------------------ my mods (manager)
+const SORTS = [["recent","Recently updated"],["changed","Changed on this PC"],["updates","Updates first"],["name","Name"]];
+const GROUPS = [["app","Apps"],["on","On"],["off","Turned off"],["none","Watching (not installed)"]];
+const tms = iso => iso ? new Date(iso).getTime() : 0;
+function sortRows(rows){
+  const by = {
+    recent: (a,b) => tms(b.date) - tms(a.date),
+    changed: (a,b) => tms(b.changed) - tms(a.changed),
+    updates: (a,b) => ((b.cls==="up") - (a.cls==="up")) || (tms(b.date) - tms(a.date)),
+    name: (a,b) => a.name.localeCompare(b.name),
+  }[S.sort] || ((a,b) => 0);
+  return rows.slice().sort((a,b) => by(a,b) || a.name.localeCompare(b.name));
+}
+function modRow(r){
+  const off = r.group === "off" || r.group === "none";
+  const lock = S.game ? "Close the game first" : (r.state === "mixed" ? "Some files are on and some off: put them all back one way by hand" : r.state === "missing" ? "Its files are gone" : "");
+  const sw = r.group === "app" ? '<span class="tag src" title="Apps can\'t be switched off here">app</span>'
+           : r.state ? `<label class="switch" title="${esc(lock || (r.state==="on" ? "Turn off" : "Turn on"))}"><input type="checkbox" data-toggle="${esc(r.name)}" ${r.state==="on"?"checked":""} ${(!r.can_toggle || S.game || S.toggling)?"disabled":""}><span></span></label>`
+           : '<span style="width:40px"></span>';
+  return `<div class="row mrow ${r.cls==="up"?"hl":""} ${off?"isoff":""}">
+      <div class="swcell">${sw}</div>
+      <div><div class="name">${r.page ? `<a href="${esc(r.page)}">${esc(r.name)}</a>` : esc(r.name)}</div><div class="how">${esc(r.how)}</div>${r.car_pack && r.cls === "bad" && carsLost() ? '<div class="meta bad">⚠ Vodka was updated and lost car support, so this shows the stock car in game. Press Restore car support.</div>' : ""}</div>
+      <div><div class="lbl">On this PC</div>${esc(r.installed)}${r.changed ? `<div class="meta">changed ${ago(r.changed)}</div>` : ""}${r.note ? `<div class="meta ${r.cls==="bad"?"bad":""}">${esc(r.note)}</div>` : ""}</div>
+      <div><div class="lbl">Newest release</div>${r.url ? `<a href="${esc(r.url)}">${esc(r.title || r.latest)}</a>` : "-"}<div class="meta">${fdate(r.date)}${r.date ? " · "+ago(r.date) : ""}</div></div>
+      <div><span class="chip ${r.cls}">${esc(r.status)}</span></div>
+      <div class="acts">${r.car_pack && r.cls === "bad" ? carsBtn(true) : ""}${r.folder ? `<button class="small ghost" data-act="mod-folder" data-name="${esc(r.name)}" title="Open its folder">Folder</button>` : ""}${r.can_install && (r.cls === "up" || r.watch_only) ? `<button class="small" data-act="dl-install" data-name="${esc(r.name)}" title="Download its newest release and show what it would install" ${S.instBusy?"disabled":""}>${r.watch_only ? "Download & install" : "Download update"}</button>` : ""}${r.can_uninstall ? `<button class="small ghost danger" data-act="uninstall" data-name="${esc(r.name)}" title="Switch it off and take it off the list (files stay in mod-backups)" ${S.game?"disabled":""}>Uninstall</button>` : ""}${r.watch_only ? `<button class="small ghost" data-act="unwatch" data-name="${esc(r.name)}" title="Take it off the list">Remove</button>` : ""}</div>
+      ${r.notes ? `<details class="notes"><summary>Release notes</summary><pre>${esc(r.notes)}</pre></details>` : ""}
+    </div>`;
+}
+function renderUpdates(){
+  const u = S.updates, el = $("#tab-updates");
+  let h = toolbar("My mods", "updates", u && u.checked, `<button data-act="inst-open" class="${S.instOpen?"":"primary"}">${S.instOpen?"Hide installer":"Install a mod"}</button>`) + installPanel();
+  if(!u){ el.innerHTML = h + '<div class="empty">Loading...</div>' + watchForm(); return badges(); }
+  if(S.folders && S.folders.first_run) h = setupBanner() + h;
+  if(!u.rows.length) h += '<div class="empty" style="margin-bottom:12px">No mods on your list yet. Install one with <b>Install a mod</b>, or watch one below to get told about its updates.</div>';
+  const ups = u.rows.filter(r => r.cls === "up" && (r.group === "on" || r.group === "app")), bad = u.rows.filter(r => r.cls === "bad");
+  const nOn = u.rows.filter(r => r.group === "on").length, nOff = u.rows.filter(r => r.group === "off").length;
+  h += `<div class="toolbar"><input type="text" id="mmQ" placeholder="Search your mods..." value="${esc(S.mq)}" style="width:240px">
+    <label class="note">Sort <select id="mmSort">${SORTS.map(([k,l]) => `<option value="${k}" ${S.sort===k?"selected":""}>${l}</option>`).join("")}</select></label>
+    <label class="note"><input type="checkbox" id="mmUps" ${S.onlyUps?"checked":""}> Only updates</label><span class="grow"></span>
+    <span class="note">${nOn} on · ${nOff} off${S.game ? ' · <span class="up">close the game to switch mods</span>' : ""}</span></div>`;
+  h += `<div class="summary">${ups.length ? `<b class="up">${ups.length} update${ups.length>1?"s":""} available</b>` : '<b class="ok">Everything you have is up to date</b>'}${bad.length ? ` <span class="bad">· ${bad.length} couldn't be checked</span>` : ""}</div>`;
+  if(carsLost()) h += `<div class="alert warn"><b class="bad">Vodka lost car support.</b> <span class="note">A Vodka update rebuilt it without the car-pack feature, so ${S.cars.packs.map(esc).join(", ")} ${S.cars.packs.length>1?"show their stock cars":"shows the stock car"} in game.</span><div class="btns">${carsBtn(false)}</div></div>`;
+  h += '<div id="mmList"></div>';
+  el.innerHTML = h + `<div class="note" style="margin:10px 2px">Switching a mod off renames its files to .off (or moves them to mod-backups), so nothing is deleted and switching it on puts them back. Mods you install here keep their files in mod-backups\\installed while they're off; Uninstall switches one off and takes it off the list. Americas Launcher may put a mod back when it updates it.</div>` + watchForm();
+  renderModRows();
+  badges();
+}
+function renderModRows(){
+  const list = $("#mmList"); if(!list || !S.updates) return;
+  const q = S.mq.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = S.updates.rows.filter(r => (!S.onlyUps || r.cls === "up") && q.every(w => (r.name+" "+r.how+" "+r.installed).toLowerCase().includes(w)));
+  let h = "";
+  for(const [g, label] of GROUPS){
+    const xs = sortRows(rows.filter(r => r.group === g)); if(!xs.length) continue;
+    h += `<div class="ghead">${label}<span class="n">${xs.length}</span></div><div class="list">${xs.map(modRow).join("")}</div>`;
+  }
+  list.innerHTML = h || '<div class="empty">Nothing matches.</div>';
+}
+async function toggleMod(name, on, input){
+  if(S.toggling) return;
+  S.toggling = true; renderModRows();
+  const r = await call("mod_set", name, on);
+  S.toggling = false;
+  if(r){ toast(r.msg, r.ok ? "good" : "bad", r.ok ? 4000 : 8000); if(r.updates) S.updates = r.updates; }
+  renderUpdates();
+}
+const fsize = n => n >= 1048576 ? (n/1048576).toFixed(1)+" MB" : Math.max(1, Math.round(n/1024))+" KB";
+function installPanel(){
+  if(!S.instOpen) return "";
+  const busy = S.instBusy, dl = S.downloads || [];
+  let h = `<div class="panel" id="instPanel"><div class="toolbar" style="margin-bottom:6px"><h3 style="margin:0">Install a mod</h3>
+      <span class="prog" id="prog-install">${busy ? '<span class="spin"></span>' : ""}${esc(S.progress.install || (busy ? "Working..." : ""))}</span><span class="grow"></span></div>
+    <div class="note" style="margin-bottom:10px">Pick a mod's .zip (or a loose .asi, .dll or .luau). You'll see where every file goes before anything is copied. Nothing in it is ever run. Mods with their own installer, game-archive (vicerpf) mods and VISE / Kerosene / SixM updates still need a hand install.</div>
+    <div class="watchform"><button class="primary" data-act="inst-pick" ${busy?"disabled":""}>Choose a file...</button>
+      <input type="text" id="instLink" placeholder="or paste a GitHub / GTAHub link to download its newest release">
+      <button data-act="inst-link" ${busy?"disabled":""}>Download</button></div>`;
+  if(S.plan) h += planCard(S.plan);
+  if(dl.length) h += `<div class="ghead">In your Downloads (last 30 days)</div><div class="list">` + dl.map(f => `<div class="dlrow"><span class="name">${esc(f.name)}</span>
+      <span class="meta">${fsize(f.size)} · ${ago(f.date)}</span>${f.installed ? '<span class="tag trk">installed</span>' : ""}<span class="grow"></span>
+      <button class="small" data-act="inst-file" data-path="${esc(f.path)}" ${busy?"disabled":""}>${f.installed ? "Reinstall" : "Install"}</button></div>`).join("") + "</div>";
+  return h + "</div>";
+}
+function scanBox(sc){
+  if(!sc) return "";
+  const head = {safe:"Safety check: looks safe", caution:"Safety check: read this first", danger:"Safety check: DANGEROUS"}[sc.verdict] || "Safety check";
+  const li = f => `<li>${esc(f.what)} <span class="f">(${esc(f.file)})</span></li>`;
+  const main = (sc.findings||[]).filter(f => f.level !== "note"), notes = (sc.findings||[]).filter(f => f.level === "note");
+  return `<div class="scan ${esc(sc.verdict)}"><b>${head}</b><div class="note">${esc(sc.summary)}</div>
+    ${main.length ? `<ul>${main.map(li).join("")}</ul>` : ""}
+    ${notes.length ? `<details class="notes"><summary>${notes.length} minor note${notes.length>1?"s":""}</summary><ul>${notes.map(li).join("")}</ul></details>` : ""}</div>`;
+}
+function planCard(p){
+  if(p.waiting) return `<div class="plan"><b style="font-size:15px"><span class="spin"></span>Waiting for ${esc(p.name)} in Downloads</b>
+    <div class="note">Its download page is open in your browser: finish the download there (the site may ask you to confirm you're human). As soon as the file lands in Downloads, the app checks it for safety and shows what it would install. Nothing is installed without you.</div>
+    <div class="btns"><a href="${esc(p.url)}">Open the download page again</a> <button class="ghost" data-act="dl-stop">Stop waiting</button></div></div>`;
+  if(!p.ok) return `<div class="plan bad">${scanBox(p.scan)}<b class="up">${esc(p.msg)}</b>${p.url ? ` <a href="${esc(p.url)}">Open the release page</a>` : ""}</div>`;
+  const verb = p.action === "update" ? "Update" : "Install";
+  const bad = p.scan && p.scan.verdict === "danger";
+  return `<div class="plan${bad ? " bad" : ""}">${scanBox(p.scan)}<div><b style="font-size:15px">${verb} ${esc(p.name)} ${esc(p.version || "")}</b> <span class="tag src">${esc(p.kind_label)}</span>
+      <span class="meta">${p.downloaded ? `downloaded ${esc(p.downloaded)} (${esc(p.release)})` : `from ${esc(p.file)}`}</span></div>
+    <div class="note">${p.files.length} file${p.files.length > 1 ? "s" : ""} go into <b>${esc(p.dest)}</b>${p.page ? ` · <a href="${esc(p.page)}">project page</a>, so it gets update checks` : " · no project link, so no update checks"}</div>
+    ${p.notes.map(n => `<div class="note">• ${esc(n)}</div>`).join("")}
+    <details class="notes"><summary>Files</summary><pre>${esc(p.files.join("\n"))}</pre></details>
+    <div class="btns">${p.action === "install" ? `<input type="text" id="instName" value="${esc(p.name)}" title="Its name in your list" style="width:220px">` : ""}
+      ${bad ? `<button class="primary" data-act="inst-cancel">Don't install</button><button class="ghost" data-act="inst-go" ${S.instBusy || S.game ? "disabled" : ""}>${verb} anyway</button>`
+            : `<button class="primary" data-act="inst-go" ${S.instBusy || S.game ? "disabled" : ""}>${verb}</button><button class="ghost" data-act="inst-cancel">Cancel</button>`}
+      ${S.game ? '<span class="note up">Close the game first.</span>' : ""}</div></div>`;
+}
+async function runInst(fn){
+  if(S.instBusy) return;
+  S.instOpen = true; S.instBusy = true; S.plan = null; renderUpdates();
+  const r = await fn();
+  S.instBusy = false; S.plan = r || {ok:false, msg:"Something went wrong."};
+  if(r && r.browser){
+    A.open_url(r.browser);
+    S.awaitDl = {since: r.since, link: r.link, name: r.name, until: Date.now() + 20*60000};
+    S.plan = {ok: true, waiting: true, name: r.name, url: r.browser};
+  }
+  renderCatList();
+  renderUpdates();
+  const el = $("#instPanel"); if(el) el.scrollIntoView({block:"start", behavior:"smooth"});
+}
+async function loadDownloads(){ S.downloads = await call("downloads") || S.downloads || []; }
+function watchForm(){
+  return `<div class="panel"><h3>Watch another mod</h3><div class="note" style="margin-bottom:8px">Paste its GitHub, GTAHub, gta6-mods.fr, vicemods6 or libertycity.net link. It shows up above with its newest release.</div>
+    <div class="watchform"><input type="text" id="watchLink" placeholder="https://github.com/owner/mod  or  https://gta6-mods.fr/en/mod-name">
+    <input type="text" id="watchName" placeholder="Name (optional)" style="max-width:220px;flex:0 1 220px">
+    <button class="primary" data-act="watch">Watch</button></div></div>`;
+}
+
+// ------------------------------------------------------------------ runners
+function renderRunners(){
+  const r = S.runners, el = $("#tab-runners");
+  const unread = r ? r.runners.filter(x => x.unread).length : 0;
+  let h = toolbar("Runner and fork news", "runners", r && r.checked, unread ? `<button data-act="runners-read-all">Mark all as read (${unread})</button>` : "");
+  if(!r){ el.innerHTML = h + '<div class="empty">No check yet. Press Refresh.</div>'; return badges(); }
+  h += `<div class="note" style="margin:-4px 0 12px">Active builds with ${S.settings.min_testers||30}+ testers on PortWatch's community list (updated ${ago(r.portwatch_updated)}), plus larp-more-better. Lab score and FPS are PortWatch's results on ${esc(r.reference||"their reference PC")}; newest releases first.${(r.problems||[]).length?` <span class="bad">${esc(r.problems.join("; "))}</span>`:""}</div>`;
+  h += '<div class="cards">' + r.runners.map(x => {
+    const rel = x.release || {};
+    const st = [];
+    if(x.lab != null) st.push(`<span class="stat">Lab <b>${Math.round(x.lab)}</b>${x.reached?` · ${esc(x.reached)}`:""}</span>`);
+    if(x.fps != null) st.push(`<span class="stat"><b>${x.fps}</b> FPS</span>`);
+    if(x.crashes != null) st.push(`<span class="stat"><b>${x.crashes}</b> crashes/h</span>`);
+    if(x.works != null) st.push(`<span class="stat">works for <b>${Math.round(x.works*100)}%</b></span>`);
+    if(x.testers != null) st.push(`<span class="stat"><b>${x.testers}</b> testers</span>`);
+    return `<div class="card ${x.unread?"unread":""}">
+      <div class="top"><span class="title"><a href="${esc(x.page)}">${esc(x.name)}</a></span>${x.yours?'<span class="tag mine">You use this</span>':""}${x.unread?'<span class="tag new">New release</span>':""}</div>
+      ${rel.url ? `<div><a href="${esc(rel.url)}" data-act="runner-open" data-key="${esc(x.key)}">${esc(rel.title)}</a>${rel.prerelease?' <span class="tag src">pre-release</span>':""}<div class="meta">${fdate(rel.date)} · ${ago(rel.date)}</div></div>`
+                : `<div class="meta bad">${esc(x.error || "No releases.")}</div>`}
+      ${st.length ? `<div class="stats">${st.join("")}</div>` : ""}
+      ${rel.notes ? `<details class="notes"><summary>Release notes</summary><pre>${esc(rel.notes)}</pre></details>` : ""}
+    </div>`; }).join("") + "</div>";
+  el.innerHTML = h;
+  badges();
+}
+
+// ------------------------------------------------------------------ achievements
+function renderAch(){
+  const a = S.ach, el = $("#tab-ach");
+  if(!a){ el.innerHTML = '<div class="empty">Loading...</div>'; return; }
+  const active = (a.bursts||[]).filter(b => !b.ignored);
+  const canUndo = (a.backups||[]).some(f => f.startsWith("progress-before-fix-"));
+  let h = `<div class="toolbar"><h2>Achievements</h2><button data-act="ach-refresh">Check again</button><span class="when">SumoNoir Achievements · ${a.configured === false ? "folder not set (Settings &gt; Folders)" : esc(a.path)}</span></div>
+    <div class="big">
+      <div class="tile"><div class="v">${a.unlocked}</div><div class="k">unlocked</div></div>
+      <div class="tile"><div class="v">${a.in_progress}</div><div class="k">in progress</div></div>
+      <div class="tile"><div class="v" style="color:${S.settings.guard?"var(--green)":"var(--muted)"}">${S.settings.guard?"On":"Off"}</div><div class="k">guard ${S.settings.guard?"(fixes them when the game closes)":""}</div></div>
+    </div>`;
+  if(active.length){
+    h += `<div class="alert warn"><b class="up">${active.map(b => `${b.count} achievements unlocked all at once on ${fdate(b.when)}`).join("; ")}</b>
+      <div class="note">That's a SixM server making the game report everything.</div>
+      <div class="btns"><button class="primary" data-act="ach-fix" ${a.game_running?"disabled":""}>Fix now</button>${a.game_running?'<span class="note">Close the game first.</span>':""}</div></div>`;
+  } else {
+    h += `<div class="alert good"><b class="ok">No mass unlocks.</b> <span class="note">These are the ones you earned.</span></div>`;
+  }
+  h += `<div class="panel"><h3>How the guard works</h3><div class="note">When you join a SixM server, the game reports every achievement as earned. When the game closes, the guard puts your real progress back (anything you earned yourself stays). <b>Quit to the desktop between online and story:</b> switching inside one session carries the online save into your story autosave, and then that save re-sends every achievement each time it loads. It runs while this app is open, so turn on <b>Start with Windows</b> in Settings to have it always watching. It changes nothing while the game runs.</div>
+    <div class="btns">${canUndo ? '<button data-act="ach-undo" '+(a.game_running?"disabled":"")+'>Undo the last fix</button>' : ""}<button data-act="open-path" data-which="backups">Open backups</button><button data-act="open-path" data-which="achievements">Open the mod's folder</button></div></div>`;
+  if((a.backups||[]).length) h += `<div class="panel"><h3>Backups</h3><div class="note">${a.backups.map(esc).join("<br>")}</div></div>`;
+  el.innerHTML = h;
+  badges();
+}
+
+// ------------------------------------------------------------------ settings
+function sw(id, on){ return `<label class="switch"><input type="checkbox" id="${id}" ${on?"checked":""}><span></span></label>`; }
+function renderSettings(){
+  const s = S.settings, src = s.sources || {}, labels = s.source_labels || {};
+  const first = S.folders && S.folders.first_run;
+  $("#tab-settings").innerHTML = `<div class="toolbar"><h2>Settings</h2><span class="grow"></span><span class="note">Orion ${esc(S.version || "")}</span></div>
+    ${first ? setupBanner(true) : ""}
+    <div class="panel" id="foldersPanel"><div class="toolbar" style="margin-bottom:4px"><h3 style="margin:0">Folders</h3><span class="grow"></span>
+      <button data-act="f-detect" title="Look for the runner, game, achievements and launcher folders">Auto-detect</button></div>
+      <div class="note">Where things are on this PC. Changes apply straight away (no restart). Type a path and press Enter, or use Browse.</div>
+      ${folderRows()}</div>
+    <div class="panel"><h3>General</h3>
+      <div class="setting">${sw("set-guard", s.guard)}<div class="txt"><b>Achievement guard</b><div>Undo online mass unlocks each time the game closes. Only matters while SumoNoir Achievements is on (needs the achievements folder above).</div></div></div>
+      <div class="setting">${sw("set-startup", S.startup)}<div class="txt"><b>Start with Windows</b><div>Opens in the taskbar when you sign in, so the guard is always on. Close the window to stop it.</div></div></div>
+      <div class="setting">${sw("set-links", S.links === "on")}<div class="txt"><b>Open gta6-mods.fr's "Install with 6Mods" links</b><div>The site's button then hands the mod to Orion, which downloads it and runs the safety check before showing you what it would install. Changes only your own account's link settings (HKEY_CURRENT_USER).${S.links === "other" ? ' <span class="up">Another program has these links now: turning this on takes them over.</span>' : S.links === "partial" ? ' <span class="up">Only partly set up: turn it off and on again.</span>' : ""}</div></div></div>
+    </div>
+    <div class="panel"><h3>Update checks</h3>
+      <div class="setting">${sw("set-open", s.check_on_open)}<div class="txt"><b>Check automatically</b><div>When the app opens and while it stays open: your mods' updates and the new-mod search at most once per the interval below, runner news at most once per its own. The new-mod search runs in the background and takes about a minute.</div></div></div>
+      <div class="setting"><input type="number" id="set-hours" min="0.25" max="168" step="0.25" value="${s.check_hours ?? 0.5}" style="width:90px"><div class="txt"><b>Hours between update checks</b><div>Mod updates and the new-mod search. Without a GitHub token, GitHub allows 60 checks an hour, so keep it at half an hour or more.</div></div></div>
+      <div class="setting"><input type="number" id="set-rhours" min="0.25" max="168" step="0.25" value="${s.runner_hours ?? 3}" style="width:90px"><div class="txt"><b>Hours between runner news checks</b><div>PortWatch's list and each runner's newest release.</div></div></div>
+      <div class="setting"><input type="number" id="set-testers" min="0" max="2000" value="${s.min_testers||30}" style="width:90px"><div class="txt"><b>Runner news: minimum testers</b><div>Only runners with at least this many PortWatch testers. Lower it to see smaller forks.</div></div></div>
+      <div class="setting"><div class="txt"><b>Sites to check</b><div>A site that's off is skipped by Refresh, the new-mod search and update checks (its mods show "couldn't check"). Downloads you start yourself still work.</div>
+        <div class="srcgrid" style="margin-top:8px">${Object.keys(labels).map(k => `<label class="note"><input type="checkbox" data-source="${esc(k)}" ${src[k] !== false ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div></div></div>
+    </div>
+    <div class="panel"><h3>Keys</h3><div class="note">Optional. Saved only on this PC, encrypted for your Windows account (state\\settings.json), never shown again and never written to a log. An environment variable with the same name (GITHUB_TOKEN, VIRUSTOTAL_API_KEY, MALWAREBAZAAR_AUTH_KEY) wins over a saved one.</div>
+      ${keyRow("github_token", "GitHub token", "A fine-grained token with no permissions at all is enough: it raises GitHub's limit from 60 to 5,000 checks an hour.", s.github_token_env)}
+      ${keyRow("virustotal_api_key", "VirusTotal API key", "The safety check then asks VirusTotal about each program file's SHA-256 (the file itself is never uploaded).")}
+      ${keyRow("malwarebazaar_auth_key", "MalwareBazaar Auth-Key", "The same, with abuse.ch's MalwareBazaar.")}
+    </div>
+    <div class="panel"><h3>VISE car hook</h3><div class="note">For SixM online: VISE skips its own car hook so SixM can register cars. While it's applied, VISE's own car spawning (VISE menu, Luau scripts) doesn't work. Run it again after a VISE update. Experimental.</div>
+      <div class="btns"><button data-act="vise-fix">Apply the VISE car-hook fix</button></div></div>
+    <div class="panel"><h3>Car packs: Vodka car support</h3><div class="note" id="carsState">Checking...</div>
+      <div class="btns">${carsBtn(false)}</div></div>
+    <div class="panel"><h3>About</h3><div class="note">Sources: GitHub, GTAHub (git.gtahub.st: one search per Refresh, plus release feeds), gta6-mods.fr (every mod per Refresh, and the version on each tracked mod's page), vicemods6.com (its sitemap per Refresh, and the version on each tracked mod's page), libertycity.net (its 40 newest GTA 6 files per Refresh; a mod on several sites shows once, with links to the others), runners' own Forgejo sites, and PortWatch's community list. Requests to each site are spaced out, and pages the sites keep programs off (vicemods6's /api/ and /files/, libertycity's /go/ links, anything behind a human check) are only ever opened in your browser. Nothing installs or updates on its own: only when you press Install or Update in My mods, after it shows you what goes where.<br>Orion is an unofficial fan tool, not affiliated with Rockstar Games, Take-Two or any mod site.</div></div>`;
+  carsState();
+  $("#set-guard").onchange = e => setSetting("guard", e.target.checked);
+  $("#set-open").onchange = e => setSetting("check_on_open", e.target.checked);
+  $("#set-startup").onchange = async e => { const r = await call("set_setting", "startup", e.target.checked); if(r){ toast(r.msg, r.ok?"good":"bad"); S.startup = r.ok ? e.target.checked : !e.target.checked; renderSettings(); } };
+  $("#set-links").onchange = async e => { const r = await call("set_setting", "links", e.target.checked); if(r){ toast(r.msg, r.ok?"good":"bad"); S.links = r.links || S.links; renderSettings(); } };
+  $("#set-testers").onchange = e => setSetting("min_testers", Math.max(0, parseInt(e.target.value)||0));
+  $("#set-hours").onchange = e => setSetting("check_hours", Math.min(168, Math.max(0.25, parseFloat(e.target.value)||0.5)));
+  $("#set-rhours").onchange = e => setSetting("runner_hours", Math.min(168, Math.max(0.25, parseFloat(e.target.value)||3)));
+}
+// ---- Settings > Folders (also the first-run setup)
+const FSTATE = {ok:"ok", warn:"up", bad:"bad"};
+function folderRows(){
+  const f = S.folders; if(!f) return '<div class="note">Loading...</div>';
+  return f.fields.map(x => `<div class="setting folder"><div class="txt"><b>${esc(x.label)}</b><div>${esc(x.about)}</div>
+      <div class="fpath"><input type="text" data-folder="${esc(x.key)}" value="${esc(x.value)}" placeholder="${esc(!x.value && x.used ? x.used : "Not set")}" spellcheck="false">
+        <button class="small" data-act="f-browse" data-key="${esc(x.key)}">Browse...</button>
+        <button class="small ghost" data-act="f-open" data-key="${esc(x.key)}" ${x.used ? "" : "disabled"}>Open</button>
+        ${x.value ? `<button class="small ghost" data-act="f-clear" data-key="${esc(x.key)}" title="Back to its default (or not set)">Clear</button>` : ""}</div>
+      <div class="fmsg ${FSTATE[x.state] || ""}">${esc(x.msg)}</div></div></div>`).join("") + `<div class="note" style="margin-top:8px">Orion's own data (your mod list, settings, backups) is in ${esc(f.data)}.</div>`;
+}
+function setupBanner(inSettings){
+  return `<div class="alert warn"><b>Welcome to Orion.</b> <span class="note">Tell it where your game and runner are first. Auto-detect finds what it can (start the game once if it finds nothing); set the rest with Browse.</span>
+    <div class="btns"><button class="primary" data-act="f-detect">Auto-detect folders</button>${inSettings ? "" : '<button data-act="go-settings">Open Settings</button>'}</div></div>`;
+}
+function applyFolders(r){
+  if(!r) return;
+  const wasFirst = S.folders && S.folders.first_run;
+  if(r.folders) S.folders = r.folders;
+  if(wasFirst && S.folders && !S.folders.first_run){ autoCheck(true); setInterval(() => autoCheck(false), 5 * 60000); }
+  if(r.paths) S.paths = r.paths;
+  $("#americasBtn").style.display = S.paths && S.paths.americas ? "" : "none";
+  renderSettings(); renderUpdates();
+}
+async function saveFolder(key, value){
+  const r = await call("set_folder", key, value);
+  if(r){ toast(r.msg, r.ok ? (r.state === "warn" ? "warn" : "good") : "bad", r.ok ? 4000 : 8000); applyFolders(r); }
+}
+function keyRow(key, label, about, env){
+  const set = S.settings[key + "_set"];
+  return `<div class="setting"><div class="txt"><b>${esc(label)}</b> <span class="tag ${set || env ? "trk" : "src"}">${env ? "from environment" : set ? "saved" : "not set"}</span><div>${esc(about)}</div>
+    <div class="fpath"><input type="password" id="key-${key}" placeholder="${set ? "Saved (hidden): paste a new one to replace it" : "Paste it here"}" autocomplete="off" spellcheck="false">
+      <button class="small" data-act="key-save" data-key="${key}">Save</button>${set ? `<button class="small ghost danger" data-act="key-clear" data-key="${key}">Remove</button>` : ""}</div></div></div>`;
+}
+const CARS_INFO = `<h3>Restore car support</h3>
+  <p><b>What it's for.</b> Car packs swap a car's model as the game loads it. Vodka can't do that on its own: Orion ships a small patch to Vodka (patches\\vodka-*-car-packs.patch, GPL-3.0 like Vodka) that adds it. The car packs themselves are normal Orion mods: you install them, turn them on and off, and get backups here.</p>
+  <p><b>Why you need this button.</b> When Vodka updates, the update rebuilds it without the patch. Nothing crashes: every car pack just shows the stock car again, and Orion marks the car pack "Vodka lost car support". Press this after a Vodka update.</p>
+  <p><b>What you need.</b> Git and Rust (cargo) installed, and Vodka's source folder (a launcher build has it; see Settings &gt; Folders).</p>
+  <p><b>What it does</b> (close the game first):</p>
+  <ol><li>Puts the car-pack patch into the new Vodka source.</li>
+  <li>Rebuilds Vodka. This takes about 10 minutes; you can keep using Orion.</li>
+  <li>Puts Vodka's source back exactly as the launcher left it, so the launcher's own updates aren't blocked.</li>
+  <li>Keeps your current vodka.exe as a backup in Orion's state\\vodka-backups folder (the last three), then swaps in the new one.</li></ol>
+  <p><b>If it can't.</b> If a future Vodka version changed too much for the change to fit, or the build fails, it says so and leaves Vodka alone. Your cars show as the stock models until the patch is updated for that Vodka version (check Orion's project page).</p>
+  <p><b>Also in this build.</b> Vodka keeps car pack files in memory (aimed at cars that went invisible for a while) and writes a line to its log each time it serves one (for troubleshooting; harmless).</p>
+  <p class="note">The only way this would never be needed is if Vodka's own developers built the feature in.</p>`;
+function showModal(body, btns){
+  $("#modalBody").innerHTML = body;
+  $("#modalBtns").innerHTML = btns || '<button class="primary" data-act="modal-close">Got it</button>';
+  $("#modal").classList.add("on");
+}
+const carsLost = () => !!(S.cars && !S.cars.on && S.cars.packs.length);
+function carsWarn(msg){   // the popup when Orion sees a Vodka update that dropped car support
+  showModal(`<h3 class="bad">Vodka lost car support</h3><p>${esc(msg)}</p>
+    <p>This happens when Vodka updates: the update rebuilds it without Orion's car-pack patch. Nothing is broken, and your car packs are still installed. Press <b>Restore car support</b> to rebuild Vodka with it (about 10 minutes, game closed). <a href="#" data-act="cars-info">What this does</a></p>`,
+    `<button class="ghost" data-act="modal-close">Later</button><button class="primary" data-act="cars-restore" ${S.game?"disabled title=\"Close the game first\"":""}>Restore car support</button>`);
+}
+function carsBtn(small){
+  const busy = S.busy.includes("vodka_cars") || (S.progress && S.progress.vodka_cars);
+  return `<button class="${small?"small":"primary"}" data-act="cars-restore" ${busy||S.game?"disabled":""} title="${S.game?"Close the game first":"Rebuild Vodka with car-pack support"}">${busy?'<span class="spin"></span>Restoring':"Restore car support"}</button><button class="info ${small?"small":""}" data-act="cars-info" title="What this does">i</button>${small?"":`<span class="note" id="prog-vodka_cars">${esc((S.progress||{}).vodka_cars||"")}</span>`}`;
+}
+async function carsState(){
+  const c = await call("vodka_cars_status"); const el = $("#carsState"); if(!c || !el) return;
+  el.innerHTML = (c.on ? '<b class="ok">On.</b> Vodka serves car packs.' : '<b class="bad">Off.</b> Vodka doesn\'t serve car packs right now, so they show their stock cars.')
+    + (c.packs.length ? " Car packs turned on: " + c.packs.map(esc).join(", ") + "." : " No car packs turned on.")
+    + (c.on ? " Press Restore after a Vodka update." : " Close the game and press Restore car support.");
+}
+async function setSetting(k, v){ await call("set_setting", k, v); S.settings[k] = v; renderAch(); toast("Saved.", "good", 1800); }
+
+// ------------------------------------------------------------------ badges, header, footer
+function badges(){
+  const ups = S.updates ? S.updates.rows.filter(r => r.cls === "up" && (r.group === "on" || r.group === "app")).length : 0;
+  const mods = S.mods ? S.mods.items.filter(x => x.unread && !x.hidden_by_you && x.cat === "gameplay").length : 0;
+  const run = S.runners ? S.runners.runners.filter(x => x.unread).length : 0;
+  const ach = S.ach && (S.ach.bursts||[]).some(b => !b.ignored);
+  $("#b-updates").textContent = ups || ""; $("#b-mods").textContent = mods || ""; $("#b-runners").textContent = run || "";
+  const parts = [];
+  if(carsLost()) parts.push("car support lost");
+  if(ups) parts.push(ups+" update"+(ups>1?"s":"")); if(mods) parts.push(mods+" new gameplay mod"+(mods>1?"s":"")); if(run) parts.push(run+" runner release"+(run>1?"s":""));
+  $("#sub").textContent = parts.length ? parts.join(" · ") : "All caught up";
+}
+function setGame(on){
+  const was = S.game; S.game = on; if(was !== on && S.updates) setTimeout(renderModRows, 0); $("#gamePill").classList.toggle("on", on); $("#gameTxt").textContent = on ? "Game running" : "Game closed";
+}
+
+// ------------------------------------------------------------------ actions
+async function refresh(job, auto){
+  if(S.busy.includes(job)) return;
+  S.busy.push(job); rerender(job);
+  const fn = {updates:"refresh_updates", mods:"refresh_mods", runners:"refresh_runners"}[job];
+  const r = await call(fn);
+  S.busy = S.busy.filter(j => j !== job);
+  if(r && r.error) toast(r.error, "bad");
+  else if(r){ S[job] = r; if(job === "mods"){ const n = r.items.filter(x => x.unread && x.cat === "gameplay" && !x.hidden_by_you).length; if(n || !auto) toast(n ? n+" new gameplay mod"+(n>1?"s":"") : "No new gameplay mods.", n?"good":"info"); }
+              if(job === "updates"){ const u = updatesToAnnounce(r.rows);
+                if(u.on) toast(u.on+" update"+(u.on>1?"s":"")+" available.", "warn");
+                if(u.off.length) toast("Update"+(u.off.length>1?"s":"")+" for turned-off mod"+(u.off.length>1?"s":"")+": "+u.off.join(", ")+". You'll only be told once.", "info", 9000); } }
+  rerender(job);
+}
+function rerender(job){ ({updates:renderUpdates, mods:renderMods, runners:renderRunners})[job](); }
+
+async function act(b){
+  const d = b.dataset;
+  switch(d.act){
+    case "win-min": return A.win_min();
+    case "win-max": return toggleMax();
+    case "win-close": return A.win_close();
+    case "refresh": return refresh(d.job);
+    case "americas": { const r = await call("launch_americas"); if(r && !r.ok) toast(r.msg, "bad"); else toast("Opening Americas Launcher...", "info", 2500); return; }
+    case "open-path": { const r = await call("open_path", d.which); if(r && !r.ok) toast(r.msg, "bad"); return; }
+    case "watch": {
+      const link = $("#watchLink").value.trim(), name = $("#watchName").value.trim();
+      if(!link) return toast("Paste a link first.", "warn");
+      b.disabled = true; b.innerHTML = '<span class="spin"></span>Adding';
+      const r = await call("watch_add", link, name);
+      if(r){ toast(r.msg, r.ok?"good":"bad"); if(r.updates && !r.updates.error) S.updates = r.updates; }
+      return renderUpdates();
+    }
+    case "unwatch": { if(!confirm("Take "+d.name+" off your list?")) return; const r = await call("watch_remove", d.name); if(r){ toast(r.msg, r.ok?"good":"bad"); if(r.updates) S.updates = r.updates; renderUpdates(); } return; }
+    case "inst-open": S.instOpen = !S.instOpen; if(S.instOpen) await loadDownloads(); return renderUpdates();
+    case "inst-pick": { const r = await call("pick_file"); if(r && !r.ok) toast(r.msg, "bad"); if(r && r.path) return runInst(() => call("install_inspect", r.path)); return; }
+    case "inst-file": return runInst(() => call("install_inspect", d.path));
+    case "inst-link": { const link = $("#instLink").value.trim(); if(!link) return toast("Paste a link first.", "warn"); return runInst(() => call("download_latest", null, link)); }
+    case "dl-install": await loadDownloads(); return runInst(() => call("download_latest", d.name, null));
+    case "inst-cancel": S.plan = null; return renderUpdates();
+    case "inst-go": {
+      if(!S.plan || !S.plan.id) return;
+      const nm = $("#instName") ? $("#instName").value.trim() : null;
+      const force = !!(S.plan.scan && S.plan.scan.verdict === "danger");
+      if(force && !confirm("The safety check says this mod is dangerous:\n\n" + S.plan.scan.summary + "\n\nInstall it anyway?")) return;
+      S.instBusy = true; renderUpdates();
+      const r = await call("install_apply", S.plan.id, nm, force);
+      S.instBusy = false;
+      if(r){ toast(r.msg, r.ok ? "good" : "bad", r.ok ? 8000 : 12000); if(r.updates) S.updates = r.updates;
+             if(r.ok){ S.plan = null; await loadDownloads(); } else S.plan = {ok:false, msg:r.msg}; }
+      return renderUpdates();
+    }
+    case "uninstall": {
+      if(!confirm("Uninstall " + d.name + "?\n\nIt's switched off and taken off your list. Its files stay in mod-backups, so nothing is deleted.")) return;
+      const r = await call("mod_uninstall", d.name);
+      if(r){ toast(r.msg, r.ok ? "good" : "bad", 9000); if(r.updates) S.updates = r.updates; if(S.instOpen) await loadDownloads(); renderUpdates(); }
+      return;
+    }
+    case "mod-folder": { const r = await call("open_folder", d.name); if(r && !r.ok) toast(r.msg, "bad"); return; }
+    case "view": S.view = d.view; localStorage.setItem("view", d.view); S.rkind = ""; S.csub = ""; return renderMods();
+    case "mods-read-all": S.mods = await call("mods_read", null) || S.mods; return renderMods();
+    case "mod-read": S.mods = await call("mods_read", [d.key]) || S.mods; return renderMods();
+    case "mod-hide": S.mods = await call("mods_hide", d.key, d.hide === "1") || S.mods; return renderMods();
+    case "mod-watch": {
+      b.disabled = true; b.innerHTML = '<span class="spin"></span>Adding';
+      const r = await call("watch_add", d.url, d.name);
+      if(r){ toast(r.msg, r.ok?"good":"bad"); if(r.updates && !r.updates.error) { S.updates = r.updates; renderUpdates(); } }
+      const it = S.mods.items.find(x => x.url === d.url); if(it && r && r.ok) it.tracked = true;
+      return renderModList();
+    }
+    case "rsrc": S.rsrc = d.src; S.rkind = ""; S.csub = ""; localStorage.setItem("rsrc", d.src); return renderCatalog();
+    case "rkind": S.rkind = d.kind; S.csub = ""; return renderCatalog();
+    case "csub": S.csub = d.sub; return renderCatalog();
+    case "cat-watch": {
+      b.disabled = true; b.innerHTML = '<span class="spin"></span>Adding';
+      const r = await call("watch_add", d.url, d.name);
+      if(r){ toast(r.msg, r.ok?"good":"bad"); if(r.ok){ const it = S.mods.items.find(x => x.url === d.url); if(it) it.tracked = true; S.updates = await call("manager") || S.updates; renderUpdates(); } }
+      return renderCatList();
+    }
+    case "cat-dl": showTab("updates"); return runInst(() => call("download_latest", null, d.url));
+    case "dl-stop": S.awaitDl = null; S.plan = null; renderCatList(); return renderUpdates();
+    case "runners-read-all": S.runners = await call("runners_read", null) || S.runners; return renderRunners();
+    case "ach-refresh": S.ach = await call("ach") || S.ach; return renderAch();
+    case "ach-fix": case "ach-undo": {
+      if(d.act === "ach-undo" && !confirm("Put back the achievements file from before the last fix?")) return;
+      const r = await call(d.act === "ach-fix" ? "ach_fix" : "ach_undo");
+      if(r){ toast(r.msg, r.ok?"good":"bad", 7000); S.ach = r.status; } return renderAch();
+    }
+    case "cars-info": return showModal(CARS_INFO);
+    case "modal-close": $("#modal").classList.remove("on"); return;
+    case "cars-restore": {
+      $("#modal").classList.remove("on");
+      if(!confirm("Rebuild Vodka with car support and swap it in? It takes about 10 minutes; keep the game closed. Your current vodka.exe is backed up first.")) return;
+      S.busy.push("vodka_cars"); renderSettings(); renderModRows();
+      const r = await call("vodka_cars_restore");   // its result arrives as a notification
+      if(r && r.error) toast(r.error, "bad", 9000);
+      S.busy = S.busy.filter(j => j !== "vodka_cars");
+      S.cars = await call("vodka_cars_status") || S.cars;
+      S.updates = await call("manager") || S.updates; renderUpdates(); renderSettings(); return;
+    }
+    case "go-settings": return showTab("settings");
+    case "f-detect": { b.disabled = true; const r = await call("detect_folders"); if(r){ toast(r.msg, r.found && r.found.length ? "good" : "info", 7000); applyFolders(r); } return; }
+    case "f-browse": { const r = await call("browse_folder", d.key); if(r && !r.cancelled){ toast(r.msg, r.ok ? (r.state === "warn" ? "warn" : "good") : "bad", r.ok ? 4000 : 8000); applyFolders(r); } return; }
+    case "f-open": { const r = await call("open_folder_setting", d.key); if(r && !r.ok) toast(r.msg, "bad"); return; }
+    case "f-clear": return saveFolder(d.key, "");
+    case "key-save": { const el = $("#key-" + d.key), v = el ? el.value.trim() : ""; if(!v) return toast("Paste it first.", "warn");
+      const r = await call("set_setting", d.key, v); if(el) el.value = ""; if(r){ toast(r.msg || "Saved.", r.ok ? "good" : "bad"); if(r.settings) S.settings = r.settings; renderSettings(); } return; }
+    case "key-clear": { if(!confirm("Remove the saved key?")) return; const r = await call("set_setting", d.key, ""); if(r){ toast(r.msg || "Removed.", r.ok ? "good" : "bad"); if(r.settings) S.settings = r.settings; renderSettings(); } return; }
+    case "vise-fix": { const r = await call("vise_fix"); if(r) toast(r.msg, r.ok?"good":"bad", 7000); return; }
+  }
+}
+
+// ------------------------------------------------------------------ the window's own title bar and edges
+async function toggleMax(){
+  const on = await call("win_max");
+  document.documentElement.classList.toggle("maxed", !!on);
+  $("#maxIcon").innerHTML = on ? '<rect x="2.5" y=".5" width="8" height="8"/><path d="M.5 2.5v8h8"/>' : '<rect x=".5" y=".5" width="10" height="10"/>';
+  document.querySelector('[data-act="win-max"]').title = on ? "Restore" : "Maximize";
+}
+// drag the window by anywhere on the header (above the colored line) except its buttons
+$("#hdr").addEventListener("dblclick", e => { if(!e.target.closest("button")) toggleMax(); });
+$("#hdr").addEventListener("pointerdown", async e => {
+  if(e.button !== 0 || e.target.closest("button") || e.detail > 1) return;
+  const hdr = $("#hdr"); e.preventDefault(); try { hdr.setPointerCapture(e.pointerId); } catch(_){}
+  let x0 = e.screenX, y0 = e.screenY, r0 = null, want = null, busy = false, moved = false, done = false;
+  const ready = A.win_rect().then(r => { r0 = r; });
+  const push = async () => {
+    if(busy || !want) return; busy = true; const w = want; want = null;
+    await A.win_move(w.l, w.t).catch(() => {}); busy = false; push();
+  };
+  const move = async ev => {
+    if(!r0 || done) return;
+    if(!moved){
+      if(Math.abs(ev.screenX - x0) + Math.abs(ev.screenY - y0) < 4) return;
+      moved = true;
+      if(document.documentElement.classList.contains("maxed")){   // pull it out of maximize, keeping the grip point under the mouse
+        const fx = (ev.clientX) / window.innerWidth;
+        await toggleMax(); const r = await A.win_rect();
+        const w = r.r - r.l;
+        r0 = {l: Math.round(ev.screenX * r.scale - fx * w), t: Math.round(ev.screenY * r.scale - ev.clientY * r.scale), scale: r.scale};
+        x0 = ev.screenX; y0 = ev.screenY;
+      }
+    }
+    want = {l: Math.round(r0.l + (ev.screenX - x0) * r0.scale), t: Math.round(r0.t + (ev.screenY - y0) * r0.scale)}; push();
+  };
+  const up = () => { done = true; hdr.removeEventListener("pointermove", move); hdr.removeEventListener("pointerup", up); hdr.removeEventListener("pointercancel", up); };
+  hdr.addEventListener("pointermove", move); hdr.addEventListener("pointerup", up); hdr.addEventListener("pointercancel", up);
+  await ready;
+});
+document.querySelectorAll(".edge").forEach(el => el.addEventListener("pointerdown", async e => {
+  if(e.button !== 0) return;
+  e.preventDefault(); el.setPointerCapture(e.pointerId);
+  const edge = el.dataset.edge, r0 = await A.win_rect(), x0 = e.screenX, y0 = e.screenY;
+  let want = null, busy = false;
+  const push = async () => {
+    if(busy || !want) return; busy = true; const w = want; want = null;
+    await A.win_set(w.l, w.t, w.r - w.l, w.b - w.t).catch(() => {}); busy = false; push();
+  };
+  const move = ev => {
+    const dx = (ev.screenX - x0) * r0.scale, dy = (ev.screenY - y0) * r0.scale, r = {l:r0.l, t:r0.t, r:r0.r, b:r0.b};
+    const minW = 860 * r0.scale, minH = 600 * r0.scale;
+    if(edge.includes("e")) r.r = Math.max(r0.r + dx, r0.l + minW);
+    if(edge.includes("s")) r.b = Math.max(r0.b + dy, r0.t + minH);
+    if(edge.includes("w")) r.l = Math.min(r0.l + dx, r0.r - minW);
+    if(edge.includes("n")) r.t = Math.min(r0.t + dy, r0.b - minH);
+    want = {l:Math.round(r.l), t:Math.round(r.t), r:Math.round(r.r), b:Math.round(r.b)}; push();
+  };
+  const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); };
+  el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+}));
+
+document.addEventListener("click", e => {
+  const tab = e.target.closest("nav button"); if(tab){ showTab(tab.dataset.tab); return; }
+  const b = e.target.closest("[data-act]");
+  if(b && b.tagName === "A"){        // a link that also marks something read
+    e.preventDefault(); A.open_url(b.href);
+    if(b.dataset.act === "mod-open"){ S.keep.add(b.dataset.key); call("mods_read", [b.dataset.key]).then(m => { if(m){ S.mods = m; renderMods(); } }); }
+    if(b.dataset.act === "runner-open"){ call("runners_read", [b.dataset.key]).then(r => { if(r){ S.runners = r; renderRunners(); } }); }
+    return;
+  }
+  if(b){ e.preventDefault(); act(b); return; }
+  const a = e.target.closest("a[href]"); if(a){ e.preventDefault(); A.open_url(a.href); }
+});
+document.addEventListener("input", e => {
+  if(e.target.id === "modQ"){ S.q = e.target.value; renderModList(); }
+  if(e.target.id === "mmQ"){ S.mq = e.target.value; renderModRows(); }
+});
+document.addEventListener("change", e => {
+  if(e.target.id === "catSort"){ S.csort = e.target.value; localStorage.setItem("csort", S.csort); renderCatList(); }
+  if(e.target.id === "showHidden"){ S.showHidden = e.target.checked; renderMods(); }
+  if(e.target.id === "mmSort"){ S.sort = e.target.value; localStorage.setItem("sort", S.sort); renderModRows(); }
+  if(e.target.id === "mmUps"){ S.onlyUps = e.target.checked; renderModRows(); }
+  if(e.target.dataset && e.target.dataset.folder !== undefined){ saveFolder(e.target.dataset.folder, e.target.value.trim()); return; }
+  if(e.target.dataset && e.target.dataset.source){ call("set_setting", "sources", {[e.target.dataset.source]: e.target.checked}).then(r => { if(r && r.settings){ S.settings = r.settings; toast("Saved.", "good", 1800); } }); return; }
+  if(e.target.dataset && e.target.dataset.toggle){ toggleMod(e.target.dataset.toggle, e.target.checked, e.target); }
+});
+document.addEventListener("keydown", e => {
+  if(e.key === "F5"){ e.preventDefault(); if(JOB_TABS[S.tab]) refresh(JOB_TABS[S.tab]); else if(S.tab === "ach") act({dataset:{act:"ach-refresh"}}); }
+  if(e.key === "f" && e.ctrlKey && (S.tab === "mods" || S.tab === "updates")){ e.preventDefault(); const q = $(S.tab === "mods" ? "#modQ" : "#mmQ"); if(q) q.focus(); }
+  if(e.key === "Escape") $("#modal").classList.remove("on");
+  if(e.key === "Enter" && e.target.id === "instLink"){ const b = $('[data-act="inst-link"]'); if(b && !b.disabled) act(b); }
+  if(e.key === "Enter" && (e.target.id === "watchLink" || e.target.id === "watchName")){ const b = $('[data-act="watch"]'); if(b && !b.disabled) act(b); }
+});
+
+// Updates for mods that are turned off are announced once per new version, not on every refresh.
+function updatesToAnnounce(rows){
+  const seen = JSON.parse(localStorage.getItem("offAnnounced") || "{}"), next = {};
+  let on = 0; const off = [];
+  for(const x of rows){
+    if(x.cls !== "up") continue;
+    if(x.group !== "off"){ on++; continue; }
+    next[x.name] = x.latest;
+    if(seen[x.name] !== x.latest) off.push(x.name);
+  }
+  localStorage.setItem("offAnnounced", JSON.stringify(next));
+  return {on, off};
+}
+
+// ------------------------------------------------------------------ polling
+async function poll(){
+  const p = await A.poll().catch(() => null); if(!p) return;
+  setGame(p.game);
+  S.progress = p.progress;
+  for(const job of Object.keys(JOB_TABS)){ const el = $("#prog-"+job); if(el) el.textContent = p.progress[job] || ""; const w = $("#when-"+job); if(w && S[job]) w.textContent = "Checked "+ago(S[job].checked); }
+  for(const ev of p.events){
+    if(ev.kind === "ach"){ S.ach = await call("ach") || S.ach; renderAch(); continue; }
+    if(ev.kind === "cars"){ S.cars = await call("vodka_cars_status") || S.cars; S.updates = await call("manager") || S.updates; renderUpdates(); renderSettings(); continue; }
+    if(ev.kind === "warn" && /lost car support/.test(ev.msg)){ carsWarn(ev.msg); continue; }
+    toast(ev.msg, ev.kind === "info" ? "info" : ev.kind, ev.kind === "info" ? 3000 : 9000);
+    if(/Game (started|closed)/.test(ev.msg)){ S.ach = await call("ach") || S.ach; renderAch(); S.updates = await call("manager") || S.updates; renderUpdates(); }
+  }
+  if(p.links) S.links = (S.links || []).concat(p.links);   // gta6-mods.fr's Install with 6Mods button
+  if(S.links && S.links.length && !S.instBusy){
+    const url = S.links.shift(); S.awaitDl = null; showTab("updates");
+    toast("Got a mod from gta6-mods.fr's Install with 6Mods button: downloading and checking it.", "info", 6000);
+    runInst(() => call("install_link", url));
+  }
+  if(S.awaitDl && !S.instBusy && (++S.pollN % 2 === 0)){
+    const w = S.awaitDl;
+    if(Date.now() > w.until){ S.awaitDl = null; S.plan = {ok:false, msg:"Stopped waiting for "+w.name+" after 20 minutes. If you downloaded it, pick it from the Downloads list."}; renderUpdates(); renderCatList(); }
+    else { const f = await call("download_arrived", w.since, w.name, w.link);
+      if(f && S.awaitDl === w){
+        if(f.matches){ S.awaitDl = null; toast("Got "+f.name+": checking it now.", "info"); renderCatList(); await loadDownloads(); runInst(() => call("install_inspect", f.path, w.link)); }
+        else {   // something else landed in Downloads: check it as its own mod, keep waiting for the one asked for
+          w.since = Date.now()/1000 + 6; toast(f.name+" doesn't look like "+w.name+", so it's checked as its own mod. Still waiting for "+w.name+".", "info", 9000);
+          await loadDownloads(); runInst(() => call("install_inspect", f.path)); } } }
+  }
+  document.querySelectorAll("#prog-vodka_cars").forEach(pv => pv.textContent = p.progress.vodka_cars || "");
+  const pi = $("#prog-install"); if(pi && S.instBusy) pi.innerHTML = '<span class="spin"></span>' + esc(p.progress.install || "Working...");
+  const rl = p.rate.github_remaining;
+  $("#rate").textContent = rl == null ? "" : `GitHub: ${rl} checks left this hour` + (rl < 15 && p.rate.github_reset ? ` (resets ${new Date(p.rate.github_reset*1000).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})})` : "");
+}
+
+async function init(){
+  A = window.pywebview.api;
+  const d = await call("load"); if(!d) return;
+  Object.assign(S, {updates: d.updates, mods: d.mods, runners: d.runners, ach: d.ach, settings: d.settings, startup: d.startup, catalog: d.catalog, cars: d.cars,
+                    folders: d.folders, links: d.links, paths: d.paths || {}, version: d.version});
+  $("#americasBtn").style.display = S.paths.americas ? "" : "none";
+  setGame(d.ach && d.ach.game_running);
+  if(S.folders && S.folders.first_run) S.tab = "settings";   // first run: set the folders up first
+  showTab(S.tab); renderUpdates(); renderMods(); renderRunners(); renderAch(); renderSettings();
+  setInterval(poll, 1500); poll();
+  if(S.folders && S.folders.first_run) return;   // nothing goes online before the folders are set (press Refresh any time)
+  autoCheck(true);
+  setInterval(() => autoCheck(false), 5 * 60000);
+}
+// Updates and new mods on open and while open, at most once per Settings' interval (GitHub's hourly limit)
+function autoCheck(opening){
+  const s = S.settings, h = Math.max(0.25, s.check_hours || 0.5), rh = Math.max(0.25, s.runner_hours || 3);
+  if(!s.check_on_open){ if(opening && !S.mods) refresh("mods", true); return; }   // the very first search only
+  if(hoursOld(S.updates && S.updates.checked) > h) refresh("updates", true);
+  if(!S.mods || hoursOld(S.mods.checked) > h) refresh("mods", true);
+  if(hoursOld(S.runners && S.runners.checked) > rh) refresh("runners", true);
+}
+window.addEventListener("pywebviewready", init);
+</script>
+</body>
+</html>

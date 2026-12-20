@@ -1,0 +1,290 @@
+diff --git a/crates/larp-hle/src/modules/dstorage.rs b/crates/larp-hle/src/modules/dstorage.rs
+index 59b9641..002896f 100644
+--- a/crates/larp-hle/src/modules/dstorage.rs
++++ b/crates/larp-hle/src/modules/dstorage.rs
+@@ -162,7 +162,9 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
+     // SAFETY: a handle we just opened and nobody else owns.
+     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+     let id = store::FileId::of(&name, &file);
+-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, id));
++    let mut state = File::new(file, id);
++    state.patched = rpf_patch::file_has_entries(&name);
++    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+     put(out, file)
+ }
+ 
+@@ -312,6 +314,9 @@ struct File {
+     /// What the decoded-result store knows it by (`None`: its size and
+     /// time could not be read; nothing of it is stored).
+     id: Option<store::FileId>,
++    /// The file's name in lower case when a car pack's manifest names reads
++    /// of it to replace (`rpf_patch`); `None` otherwise.
++    patched: Option<String>,
+ }
+ 
+ impl File {
+@@ -326,6 +331,7 @@ impl File {
+             readers: Mutex::new(Vec::new()),
+             no_readers: AtomicBool::new(false),
+             id,
++            patched: None,
+         }
+     }
+ 
+@@ -1657,6 +1663,230 @@ extern "system" fn close(this: QueueRef) {
+     close_lane(unsafe { &*this }.state.id);
+ }
+ 
++/// Read replacement for car packs (ported from VIda-LARP 1.3's `LARP_RPF_PATCH`).
++/// Manifests: every `cars\<pack>\patches.txt` beside vodka.exe, plus the files
++/// `LARP_RPF_PATCH` names (`;`-separated). Each line not empty and not starting
++/// with `#` is tab-separated `<file_suffix>\t<offset_hex>\t<size_dec>\t<replacement_path>`.
++/// A read of a file whose name ends with the suffix, at that offset, producing
++/// that many bytes (a plain read's source size, a compressed one's destination
++/// size), is answered with the replacement file's bytes as they are. A relative
++/// replacement path is taken from the manifest's own folder.
++mod rpf_patch {
++    use super::{Arc, File, HashMap, Instance, MEMORY_SOURCE, Mutex, OnceLock, Request};
++    use std::collections::HashSet;
++    use std::path::{Path, PathBuf};
++
++    struct Entry {
++        suffix: String,
++        path: PathBuf,
++    }
++
++    /// Entries by `(offset, size)`.
++    type Table = HashMap<(u64, usize), Vec<Entry>>;
++
++    fn parse_line(line: &str) -> Option<((u64, usize), Entry)> {
++        let line = line.trim();
++        if line.is_empty() || line.starts_with('#') {
++            return None;
++        }
++        let mut parts = line.split('\t');
++        let suffix = parts.next()?.trim().to_ascii_lowercase().replace('/', "\\");
++        let offset = parts.next()?.trim();
++        let offset = offset.strip_prefix("0x").or_else(|| offset.strip_prefix("0X")).unwrap_or(offset);
++        let offset = u64::from_str_radix(offset, 16).ok()?;
++        let size = parts.next()?.trim().parse().ok()?;
++        let path = PathBuf::from(parts.next()?.trim());
++        (!suffix.is_empty()).then_some(((offset, size), Entry { suffix, path }))
++    }
++
++    fn resolve(manifest: &Path, path: PathBuf) -> PathBuf {
++        match manifest.parent() {
++            Some(dir) if path.is_relative() => dir.join(path),
++            _ => path,
++        }
++    }
++
++    fn manifests() -> Vec<PathBuf> {
++        let mut out = Vec::new();
++        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("cars"))) {
++            if let Ok(rd) = std::fs::read_dir(&dir) {
++                let mut packs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path().join("patches.txt")).filter(|p| p.is_file()).collect();
++                packs.sort();
++                out.extend(packs);
++            }
++        }
++        if let Some(list) = std::env::var_os("LARP_RPF_PATCH") {
++            out.extend(list.to_string_lossy().split(';').map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from));
++        }
++        out
++    }
++
++    fn table() -> Option<&'static Table> {
++        static TABLE: OnceLock<Option<Table>> = OnceLock::new();
++        TABLE
++            .get_or_init(|| {
++                let mut table = Table::new();
++                for manifest in manifests() {
++                    let text = match std::fs::read_to_string(&manifest) {
++                        Ok(text) => text,
++                        Err(error) => {
++                            tracing::warn!(path = %manifest.display(), %error, "rpf_patch: a car pack's manifest could not be read; its reads are not replaced");
++                            continue;
++                        }
++                    };
++                    let mut entries = 0;
++                    for (key, mut entry) in text.lines().filter_map(parse_line) {
++                        entry.path = resolve(&manifest, entry.path);
++                        table.entry(key).or_default().push(entry);
++                        entries += 1;
++                    }
++                    tracing::info!(path = %manifest.display(), entries, "rpf_patch: car pack loaded (reads it names are replaced; the archives on disk are not touched)");
++                }
++                (!table.is_empty()).then_some(table)
++            })
++            .as_ref()
++    }
++
++    /// `Some(name in lower case)` when an entry's suffix matches `name`.
++    pub(super) fn file_has_entries(name: &str) -> Option<String> {
++        let table = table()?;
++        let lower = name.to_ascii_lowercase().replace('/', "\\");
++        table.values().flatten().any(|e| lower.ends_with(&e.suffix)).then_some(lower)
++    }
++
++    /// From the manifests' lowest entry offset to their highest (inclusive):
++    /// reads of a patched file that start in it and are not replaced are said
++    /// ([`unnamed`]).
++    fn span() -> Option<(u64, u64)> {
++        static SPAN: OnceLock<Option<(u64, u64)>> = OnceLock::new();
++        *SPAN.get_or_init(|| {
++            let table = table()?;
++            let lo = table.keys().map(|&(o, _)| o).min()?;
++            let hi = table.keys().map(|&(o, _)| o).max()?;
++            Some((lo, hi.saturating_add(1)))
++        })
++    }
++
++    /// The decoded sizes of the manifests' entries of 128 KiB or more (a car's
++    /// model pages), for [`memory_source`].
++    fn page_sizes() -> &'static HashSet<usize> {
++        static SIZES: OnceLock<HashSet<usize>> = OnceLock::new();
++        SIZES.get_or_init(|| table().map(|t| t.keys().map(|&(_, s)| s).filter(|&s| s >= 128 << 10).collect()).unwrap_or_default())
++    }
++
++    /// `true` the first time `key` is seen (at most 4096 kept).
++    fn first(said: &'static OnceLock<Mutex<HashSet<(u64, usize, u64)>>>, key: (u64, usize, u64)) -> bool {
++        let mut said = said.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
++        said.len() < 4096 && said.insert(key)
++    }
++
++    /// A read of a patched file inside the manifests' span that no entry
++    /// names: said once per shape. One at an entry's offset with another size
++    /// means a page the pack replaces was read in a shape it does not match
++    /// (the archive's own bytes went in); others are reads of the car's
++    /// resources no pack replaces (textures, pages left stock).
++    fn unnamed(name: &str, request: &Request, size: usize) {
++        let Some((lo, hi)) = span() else {
++            return;
++        };
++        if request.offset < lo || request.offset >= hi {
++            return;
++        }
++        static SAID: OnceLock<Mutex<HashSet<(u64, usize, u64)>>> = OnceLock::new();
++        if !first(&SAID, (request.offset, size, request.options)) {
++            return;
++        }
++        let at_entry = table().is_some_and(|t| t.keys().any(|&(o, _)| o == request.offset));
++        if at_entry {
++            tracing::warn!(file = name, offset = format_args!("{:#x}", request.offset), size, source_size = request.source_size, destination_size = request.destination_size, options = format_args!("{:#x}", request.options), "rpf_patch: a read at a replaced offset asks another size; the archive's bytes are read");
++        } else {
++            tracing::info!(file = name, offset = format_args!("{:#x}", request.offset), size, source_size = request.source_size, options = format_args!("{:#x}", request.options), "rpf_patch: a read inside a car pack's span that no entry names (the archive's bytes are read)");
++        }
++    }
++
++    /// A decode from memory whose output has the size of a car pack's page:
++    /// its source is not a file, so it is not replaced. Said once per size.
++    pub(super) fn memory_source(request: &Request) {
++        let size = request.destination_size as usize;
++        if request.options & MEMORY_SOURCE == 0 || table().is_none() || !page_sizes().contains(&size) {
++            return;
++        }
++        static SAID: OnceLock<Mutex<HashSet<(u64, usize, u64)>>> = OnceLock::new();
++        if first(&SAID, (0, size, request.options)) {
++            tracing::warn!(size, options = format_args!("{:#x}", request.options), "rpf_patch: a decode from memory has the size of a car pack's page; it is not replaced");
++        }
++    }
++
++    /// A replacement's bytes, read from disk once: a page read again (the car
++    /// streamed out and back in) is copied from memory, and a pack folder
++    /// changed while the title runs cannot make a later read fall back to the
++    /// archive's own bytes.
++    fn bytes_of(path: &Path, size: usize) -> Option<Arc<Vec<u8>>> {
++        static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>> = OnceLock::new();
++        let cache = CACHE.get_or_init(Default::default);
++        if let Some(bytes) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path)
++            && bytes.len() == size
++        {
++            return Some(bytes.clone());
++        }
++        match std::fs::read(path) {
++            Ok(bytes) if bytes.len() == size => {
++                let bytes = Arc::new(bytes);
++                cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), bytes.clone());
++                Some(bytes)
++            }
++            Ok(bytes) => {
++                tracing::warn!(patch = %path.display(), got = bytes.len(), expected = size, "rpf_patch: replacement has the wrong size; the archive's bytes are read");
++                None
++            }
++            Err(error) => {
++                tracing::warn!(patch = %path.display(), %error, "rpf_patch: replacement could not be read; the archive's bytes are read");
++                None
++            }
++        }
++    }
++
++    /// The replacement for `request`, `size` bytes, if a manifest names it.
++    pub(super) fn lookup(request: &Request, size: usize) -> Option<Arc<Vec<u8>>> {
++        if request.options & MEMORY_SOURCE != 0 {
++            return None;
++        }
++        let table = table()?;
++        // SAFETY: a file object we created; the title keeps it open until the
++        // request completes.
++        let name = unsafe { &*request.source.cast::<Instance<File>>() }.state.patched.as_deref()?;
++        let Some(entry) = table.get(&(request.offset, size)).and_then(|e| e.iter().find(|e| name.ends_with(&e.suffix))) else {
++            unnamed(name, request, size);
++            return None;
++        };
++        let bytes = bytes_of(&entry.path, size)?;
++        // Said every time (a few per car streamed in): the log's times show
++        // when the title asked for a car's pages again.
++        tracing::info!(file = name, offset = format_args!("{:#x}", request.offset), size, patch = %entry.path.display(), "rpf_patch: read replaced");
++        Some(bytes)
++    }
++
++    #[cfg(test)]
++    mod tests {
++        #[test]
++        fn a_manifest_line_parses_like_vidas() {
++            let (key, entry) = super::parse_line("levels.rpf\t0x1139f54010\t393216\tC:\\x\\a.bin").unwrap();
++            assert_eq!(key, (0x1139f54010, 393216));
++            assert_eq!(entry.suffix, "levels.rpf");
++            assert!(super::parse_line("# comment").is_none());
++            assert!(super::parse_line("").is_none());
++            assert!(super::parse_line("levels.rpf\tzz\t1\tx").is_none());
++        }
++
++        #[test]
++        fn a_relative_path_is_taken_from_the_manifests_folder() {
++            use std::path::{Path, PathBuf};
++            let manifest = Path::new("C:\\cars\\mycar\\patches.txt");
++            assert_eq!(super::resolve(manifest, PathBuf::from("car\\a.bin")), PathBuf::from("C:\\cars\\mycar\\car\\a.bin"));
++        }
++    }
++}
++
+ fn basename(path: &str) -> &str {
+     path.rsplit(['/', '\\', ':']).next().unwrap_or_default()
+ }
+@@ -1715,6 +1945,25 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
+     }
+     let bc = ((options & BCPACK) >> 1) as u8;
+     let size = request.destination_size as usize;
++    // Car packs (`rpf_patch`): a read a manifest names is served from its
++    // replacement file (the bytes as they are once read and decoded); the
++    // archive on disk is not touched, and the store is not asked or fed.
++    if options & MEMORY_SOURCE == 0 && !matches!(into, None | Some(Destination::Refused)) {
++        let patch_size = if options & (ZLIB | BCPACK) == 0 { request.source_size as usize } else { size };
++        if patch_size <= size {
++            if let Some(patch) = rpf_patch::lookup(request, patch_size) {
++                return stats::timed(Phase::Write, || {
++                    into_destination(request, into, patch_size, |out| {
++                        out.copy_from_slice(&patch[..]);
++                        Ok(patch_size)
++                    })
++                })
++                .map(|()| Served::Plain)
++                .map_err(|hr| fail(hr, "rpf_patch"));
++            }
++        }
++    }
++    rpf_patch::memory_source(request);
+     if options & (ZLIB | BCPACK) == 0 {
+         if request.source_size > request.destination_size {
+             return Err(fail(E_INVALIDARG, "source larger than destination"));
