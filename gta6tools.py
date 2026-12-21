@@ -2561,6 +2561,9 @@ def classify(item):
     if SPAM.search(text) or (not PLATFORM.search(text) and item["source"] == "GitHub"):
         return "spam"
     act = len(set(m.group(0) for m in ACTIVITY.finditer(text)))
+    # mod managers and other tools talk about runners and launchers too: their name or topic decides first
+    if re.search(r"mod-?(manager|master|loader)", name) or "mod-manager" in item["topics"]:
+        return "tool"
     if re.search(RUNNER_NAMES, name) and act < 3:
         return "runner"
     if RUNNER.search(text) and act < 2:
