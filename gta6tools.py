@@ -15,6 +15,11 @@ The desktop app, Orion (app\\Orion.pyw), uses these functions; they also work fr
   py gta6tools.py paths             show the configured folders and whether they look right
   py gta6tools.py paths detect      fill in the folders that can be found automatically
   py gta6tools.py paths set <key> <folder>   set one folder (keys: see "paths")
+  py gta6tools.py badges            the full-detail car packs' badge textures and Orion's rebuilt stores
+  py gta6tools.py badges rebuild    rebuild those stores in the loader's rpf folder now (game closed)
+  py gta6tools.py cars-check        check every installed car pack's models against the game's 64 KB rule
+  py gta6tools.py cars-check --fix  ...and pad the ones that break it (game closed; originals kept)
+  py gta6tools.py zft-check <file>...   the 64 KB check of single streamed model files
 
 Your data (tracked.json, state\\, reports\\, backups\\, mod-backups\\) lives next to this file, or in the
 folder the ORION_HOME environment variable names.
@@ -387,6 +392,12 @@ def public_settings():
     for k in SECRETS:
         s[k + "_set"] = bool(s.pop(k, ""))
     s["github_token_env"] = bool(os.environ.get("GITHUB_TOKEN"))
+    try:   # this install also falls back to Security Companion's VirusTotal / MalwareBazaar keys (only whether they exist)
+        import modscan
+        vt, mb = modscan._companion_keys()
+        s["virustotal_api_key_companion"], s["malwarebazaar_auth_key_companion"] = bool(vt), bool(mb)
+    except Exception:
+        pass
     s["source_labels"] = dict(SOURCES)
     return s
 
@@ -1155,6 +1166,11 @@ def installed_version(spec, paths):
             return None, "not found", p
         v = (spec.get("known") or {}).get(_sha256(p))
         return (v, v, "") if v else (None, "?", "this file matches no release Orion knows")
+    if kind == "vcs_set":  # Vice City Studio's installed set: how many mods, by name
+        ms = vcs_mods(paths)
+        if not ms and not vcs_active(paths):
+            return None, "nothing installed", ""
+        return "-", "%d mod%s: %s" % (len(ms), "" if len(ms) == 1 else "s", ", ".join(m["name"] for m in ms[:4]) or "?"), ""
     return None, "?", "unknown installed type " + kind
 
 
@@ -1162,6 +1178,7 @@ SIXM_BUILDS = os.path.join(STATE, "sixm-builds.json")
 
 
 def _sha256(path):
+    import hashlib
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -1286,8 +1303,16 @@ def _row(m, paths, remote):
     r = remote or {}
     latest_v, err = r.get("latest"), r.get("err", "")
     car_pack = (m.get("installer") or {}).get("kind") == "car-pack"
+    car_kind = _car_kind(m)
+    loader = vicerpf_loader_state(paths) if car_kind == "car-stream" and state == "on" else "on"
     if car_pack and state == "on" and not vodka_has_cars(paths):
         status, cls = "Vodka lost car support: press Restore car support", "bad"
+    elif loader != "on":
+        status, cls = "vicerpf_mods loader %s" % loader, "bad"
+        note = "; ".join(x for x in (note, "the game shows the stock car until vicerpf_mods.dll is back on "
+                                           "(Two-Car Garages' switch)") if x)
+    elif car_kind and not mod_sources(m):
+        status, cls = "your build", "watch"   # the Custom cars section shows a newer staged build
     elif not mod_sources(m):
         status, cls = "no update link", "watch"
     elif remote is None:
@@ -1303,6 +1328,8 @@ def _row(m, paths, remote):
             status, cls = "watching", "watch"
     elif not inst_v:
         status, cls = "installed version unknown", "bad"
+    elif (m.get("installer") or {}).get("kind") == "car-pack" and state == "on" and not vodka_has_cars(paths):
+        status, cls = "Vodka lost car support: press Restore car support", "bad"
     elif latest_v and _newer(latest_v, inst_v, m, paths):
         status, cls = "update available", "up"
     else:
@@ -1327,6 +1354,12 @@ def _row(m, paths, remote):
         group = "off"
     else:
         group = "none"
+    if m.get("loader") or (m.get("installer") or {}).get("kind") == "vcs-set":
+        warn = vcs_check(paths)
+        if warn:
+            note = "; ".join(x for x in [note] + warn if x)
+            if m.get("loader") and any("Vice City Studio's build" in w for w in warn):
+                status, cls = "VCS's loader is in: no loose files", "bad"
     srcs = r.get("sources") or []
     return {"name": m["name"], "page": repo_page(m.get("source") or {}), "installed": inst_label,
             "latest": latest_v, "title": r.get("title", ""), "url": r.get("url", ""), "date": r.get("date"),
@@ -1339,7 +1372,7 @@ def _row(m, paths, remote):
             "sources": [{k: x.get(k) for k in ("site", "key", "latest", "ver", "direct", "page", "url", "err")} for x in srcs],
             "dl_from": r.get("from", "") if len(srcs) > 1 else "",
             "can_uninstall": bool(t.get("store")) and state in ("on", "off"),
-            "car_pack": car_pack,
+            "car_pack": bool(car_kind), "car_kind": car_kind,
             "loader": bool(m.get("loader")), "can_revert": bool(m.get("loader")) and bool(_loader_backups(paths)),
             "folder": (main if os.path.isdir(main) else os.path.dirname(main)) if main else None}
 
@@ -1355,12 +1388,246 @@ def manager_view():
                                                 if "latest" in x else None)
         if "remote" not in x and remote[x["name"]] is not None:
             remote[x["name"]]["err"] = x["note"] if x.get("status") == "couldn't check" else ""
+    try:
+        with FILE_LOCK:
+            if vcs_sync(data):
+                save_json(TRACKED, data)
+                data = load_tracked()
+    except Exception:
+        pass
     rows = [_row(m, paths, remote.get(m["name"])) for m in data["mods"]]
+    try:
+        cars = cars_view(data, rows)
+        vrows, vcars = _vcs_rows(data, rows)
+        if vcars:  # VCS cars join the choosers of the GTA car they replace
+            cars.update(vcars)
+            state = {r["name"]: r["state"] for r in rows + vrows}
+            by_host = {}
+            for n, c in cars.items():
+                by_host.setdefault(c["host"], []).append(n)
+            for n, c in cars.items():
+                ns = sorted(by_host.get(c["host"], []))
+                c["shares"] = [{"name": x, "short": cars[x]["short"], "state": state.get(x)} for x in ns] if len(ns) > 1 else []
+            rows = rows + vrows
+    except Exception as e:  # the Custom cars details are extras: never break the list
+        cars = {"error": short_err(e)}
     try:
         presets = presets_view({r["name"]: r["state"] == "on" for r in rows if r["can_toggle"]})
     except Exception as e:
         presets = {"presets": [], "current": None, "error": short_err(e)}
-    return {"checked": cache.get("checked"), "game_running": game_running(), "rows": rows, "presets": presets}
+    return {"checked": cache.get("checked"), "game_running": game_running(), "rows": rows, "cars": cars, "presets": presets}
+
+
+# ---------------------------------------------------------------- Custom cars (car packs): what each one is at a glance
+# Your own car builds, if you make any: <Orion's data folder>\car-builds\cars\<car>\port.json (pack_name, title, host) and
+# renders\*.png, finished zips in staged\, a FIXLIST.md table. All optional: downloaded packs work without the folder.
+CARPORT = next((p for p in (os.path.join(DATA, "car-builds"), os.path.join(DATA, "carport")) if os.path.isdir(p)),
+               os.path.join(DATA, "car-builds"))
+
+
+def _host_titles(paths):
+    """{model: in-game name} from Kerosene's vehicles.txt (category|model|key|title=...;...)."""
+    out = {}
+    try:
+        lines = _read_text(in_folder(paths, "runner", "mods", "Kerosene", "vehicles.txt")).splitlines()
+    except Exception:
+        return out
+    for line in lines:
+        parts = line.strip().split("|")
+        if line.startswith("#") or len(parts) < 4:
+            continue
+        kv = dict(x.split("=", 1) for x in parts[3].split(";") if "=" in x)
+        t = kv.get("title") or kv.get("name")
+        if t and (parts[1].lower() not in out or "title" in kv and not out[parts[1].lower()][1]):
+            out[parts[1].lower()] = (t, "title" in kv)
+    return {k: v[0] for k, v in out.items()}
+
+
+def _fixlist():
+    """[(car cell, problem, status)] from car-builds\\FIXLIST.md's tables."""
+    rows = []
+    try:
+        text = _read_text(os.path.join(CARPORT, "FIXLIST.md"))
+    except Exception:
+        return rows
+    for line in (text or "").splitlines():
+        c = [x.strip() for x in line.strip().strip("|").split("|")]
+        if line.startswith("|") and len(c) >= 4 and c[0] not in ("Car", "") and not set(c[0]) <= set("-"):
+            rows.append((c[0], c[1], c[-1]))
+    return rows
+
+
+def _fix_hits(cell, car, by_host):
+    """Is a FIXLIST row (its Car cell, e.g. '992 Turbo S (comet7)' or 'RC F, RS3, E63, RSX') about this car?"""
+    vcs = bool(re.search(r"\bVCS\b|full detail", cell, re.I))
+    cell = re.sub(r"\bVCS\b|full detail", "", cell, flags=re.I)  # build tags, not car names
+    hosts = re.findall(r"\(([^)]*)\)", cell)
+    if vcs and car.get("kind") == "car-stream" and any(h.strip().lower() == car["host"] for h in hosts):
+        return True  # a full-detail row names its GTA car: one full-detail pack per car
+    names = [_alnum(x) for x in re.sub(r"\([^)]*\)", "", cell).split(",") if _alnum(x)]
+    short, title = _alnum(car["short"]), _alnum(car["real"])
+    by_name = any(n == short or short.startswith(n) or n.startswith(short) or (len(n) > 3 and n in title) for n in names)
+    if any(h.strip().lower() == car["host"] for h in hosts):
+        return by_name or len(by_host.get(car["host"], [])) == 1
+    return by_name and not hosts
+
+
+def cars_view(data, rows):
+    """{tracked name: car details} for every car pack: real car, the GTA car it replaces, staged builds, fix-list items."""
+    paths = data.get("paths", {})
+    state = {r["name"]: r["state"] for r in rows}
+    ports = _own_builds()
+    cars_dir = os.path.join(CARPORT, "cars")
+    staged = {}
+    sdir = os.path.join(CARPORT, "staged")
+    # staged\STAGED-STATUS.json: {zip: {"state": "superseded"|"held", "why": ...}}. Superseded zips are older than the
+    # live pack (its fixes went on as hot-swaps: installing would undo them); held ones are alternates kept off on purpose.
+    sstat = load_json(os.path.join(sdir, "STAGED-STATUS.json"), {}) if os.path.isdir(sdir) else {}
+    held = {}
+    for f in os.listdir(sdir) if os.path.isdir(sdir) else []:
+        mm = re.match(r"(.+)-(\d[\w.]*)\.zip$", f, re.I)
+        s = (sstat.get(f) or {}).get("state")
+        if mm and s == "held":
+            held.setdefault(mm.group(1).lower(), []).append({"version": mm.group(2), "why": sstat[f].get("why", "")})
+        if s in ("held", "superseded"):
+            continue
+        if mm and (mm.group(1).lower() not in staged or nums(mm.group(2)) > nums(staged[mm.group(1).lower()][0])):
+            staged[mm.group(1).lower()] = (mm.group(2), os.path.join(sdir, f))
+    titles = _host_titles(paths)
+    out = {}
+    loader = None
+    for m in data["mods"]:
+        kind = _car_kind(m)
+        if not kind:
+            continue
+        t = m.get("toggle") or {}
+        pack = os.path.basename(expand(t.get("dest", ""), paths)) if t.get("dest") else ""
+        own = m.get("car") or {}
+        d, pj = ports.get(pack.lower(), (None, {}))
+        if not d and own.get("port"):  # a full-detail pack names its car-builds folder
+            d = own["port"] if os.path.isdir(os.path.join(cars_dir, own["port"])) else None
+            pj = load_json(os.path.join(cars_dir, d, "port.json"), {}) if d else {}
+        pt = pj.get("title", "")
+        src = own.get("source") or ("FH6 · your mod" if "user's FH6 mod" in pt else "FH6 · mod" if re.search(r"FH6 mod", pt)
+                                    else "FH6 · stock car" if "Forza Horizon 6" in pt else "downloaded pack")
+        real = own.get("title") or re.sub(r"\s+from (Forza Horizon 6|an FH6 mod)$", "", pt) or m["name"]
+        real = re.sub(r"\s*\((user's )?FH6 mod\)", "", real).strip()
+        host = (own.get("host") or pj.get("host") or (pack.rsplit("-", 1)[-1] if "-" in pack else "")).lower()
+        ver = (m.get("installer") or {}).get("version") or (m.get("installed") or {}).get("version") or ""
+        st = staged.get(pack.lower())
+        renders = os.path.join(cars_dir, d, "renders") if d else ""
+        out[m["name"]] = {"real": real, "short": own.get("short") or pj.get("short") or m["name"].split()[0],
+                          "host": host, "host_title": titles.get(host, host.capitalize()), "version": ver,
+                          "origin": own.get("origin") or ("your build" if d else "download"),
+                          "staged": {"version": st[0], "path": st[1]} if st and ver and nums(st[0]) > nums(ver) else None,
+                          "held": held.get(pack.lower(), []), "pack": pack,
+                          "renders": renders if renders and os.path.isdir(renders) else None, "dir": d,
+                          "source": src, "about": own.get("about", ""), "kind": kind}
+        if kind == "car-stream":
+            loader = loader or vicerpf_loader_state(paths)
+            out[m["name"]].update(detail="full detail", loader=loader)
+    try:  # badge textures (store textures) of full-detail packs 1.1+: count and whether they're in game
+        for n, b in storetex_view(data).items():
+            if n in out:
+                out[n]["badges"] = b
+    except Exception as e:
+        for n in out:
+            if out[n]["kind"] == "car-stream":
+                out[n].setdefault("badges_error", short_err(e))
+    by_host = {}
+    for n, c in out.items():
+        by_host.setdefault(c["host"], []).append(n)
+    fixes = _fixlist()
+    for n, c in out.items():
+        c["shares"] = [{"name": x, "short": out[x]["short"], "state": state.get(x)} for x in sorted(by_host.get(c["host"], []))] \
+            if len(by_host.get(c["host"], [])) > 1 else []
+        # full-detail (VCS) packs and the old squeezed packs are separate builds: each shows only its own rows
+        # (a row about the VCS build says "VCS" or "full detail" in its Car cell)
+        vcs_row = lambda cell: bool(re.search(r"\bVCS\b|full detail", cell, re.I))
+        c["fixes"] = [{"car": cell, "problem": prob, "status": s} for cell, prob, s in fixes
+                      if _fix_hits(cell, c, by_host) and not s.lower().startswith(("fixed", "done"))
+                      and vcs_row(cell) == (c["kind"] == "car-stream")]
+        c["open"] = sum(1 for f in c["fixes"] if f["status"].lower() != "note")
+    # car-builds\OPEN-NOW.json: the curated list of what is really still open per pack (FIXLIST.md is the full history,
+    # so many of its rows are long done or replaced). When a pack has an entry there, Orion shows that instead.
+    now = load_json(os.path.join(CARPORT, "OPEN-NOW.json"), {})
+    packs = now.get("packs", {}) if isinstance(now, dict) else {}
+    for n, c in out.items():
+        pk = next((k for k in packs if k.lower() == (c.get("pack") or "").lower()), None)
+        if pk is not None:
+            c["fixes"] = [{"car": c["short"], "problem": f.get("problem", ""), "status": f.get("status", "")} for f in packs[pk]]
+            c["open"] = sum(1 for f in c["fixes"] if f["status"].lower() != "note")
+            c["fixes_checked"] = now.get("checked", "")
+    return out
+
+
+def car_thumb(name):
+    """A small picture of a car pack (from car-builds\\cars\\<car>\\renders) as a data: URL, or None. Cached in state\\car-thumbs."""
+    import base64
+    data = load_tracked()
+    c = cars_view(data, []).get(name) or {}
+    rd = c.get("renders")
+    pics = []
+    # an in-game photo from the car test (car-builds\ingame-shots\latest\<host>.jpg) wins when it is newer than the
+    # installed build, so the card shows the car as it looks in the game
+    shot = os.path.join(CARPORT, "ingame-shots", "latest", "%s.jpg" % c.get("host", ""))
+    if c.get("host") and os.path.isfile(shot):
+        inst = expand((next((m for m in data["mods"] if m["name"] == name), {}).get("toggle") or {}).get("dest", ""), data.get("paths", {}))
+        if inst and os.path.exists(inst) and os.path.getmtime(shot) >= os.path.getmtime(inst):   # only the pack that is on (two packs can share a host)
+            pics.append(shot)
+    if rd:
+        pics += [os.path.join(rd, "%s_%s.png" % (c["dir"], k)) for k in ("card", "hi_front34", "views", "hi")]
+        pics += sorted(os.path.join(rd, f) for f in os.listdir(rd) if re.search(r"_hi.*\.png$", f, re.I))
+    pic = next((p for p in pics if os.path.isfile(p)), None)
+    if not pic:
+        return None
+    out = os.path.join(STATE, "car-thumbs", "%s-%s%d-640.jpg" % (c.get("dir") or c.get("host"), "ig-" if pic.endswith(".jpg") else "", int(os.path.getmtime(pic))))   # 640 wide: sharp in the hover preview
+    if not os.path.isfile(out):
+        try:
+            from PIL import Image
+        except ImportError:
+            return None
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        im = Image.open(pic).convert("RGB")
+        im.thumbnail((640, 400))
+        bg = (20, 23, 29)  # the renders' magenta backdrop -> Orion's panel colour
+        if not pic.endswith(".jpg"):
+            im.putdata([bg if r > 150 and b > 150 and g < 110 and abs(r - b) < 90 else (r, g, b) for r, g, b in im.getdata()])
+        im.save(out, "JPEG", quality=82)
+    with open(out, "rb") as f:
+        return "data:image/jpeg;base64," + base64.b64encode(f.read()).decode()
+
+
+def car_choose(host, name=None):
+    """Which car pack replaces one GTA car: name, or None for the stock car. Switches the others off first, then name on."""
+    if game_running():
+        return {"ok": False, "msg": "Close the game first: mods are picked up when it starts."}
+    data = load_tracked()
+    packs = [n for n, c in cars_view(data, []).items() if c["host"] == (host or "").lower()]
+    if name and name not in packs:
+        if name.startswith("VCS: "):
+            return {"ok": False, "msg": "VCS cars are switched in Vice City Studio's Mod Manager (or all at once with %s)." % VCS_NAME}
+        return {"ok": False, "msg": "%s doesn't replace the %s." % (name, host)}
+    vh = _vcs_hosts(data["paths"]).get((host or "").lower())
+    if vh and name:
+        return {"ok": False, "msg": "Nothing switched: the VCS mod %s replaces the %s now. Uninstall it in Vice City Studio, or "
+                                    "switch %s off, first." % (vh, host, VCS_NAME)}
+    now = _switchable(data)
+    msgs = []
+    for n in packs:
+        if n != name and now.get(n):
+            r = mod_set(n, False)
+            if not r["ok"]:
+                return {"ok": False, "msg": "Nothing more changed: %s" % r["msg"]}
+            msgs.append("%s off" % n)
+    if name and not now.get(name):
+        r = mod_set(name, True)
+        if not r["ok"]:
+            return {"ok": False, "msg": r["msg"] + (" (%s)" % ", ".join(msgs) if msgs else "")}
+        msgs.append("%s on" % name)
+    if not msgs:
+        return {"ok": True, "msg": "Already set: nothing switched."}
+    return {"ok": True, "msg": "%s: %s. It takes effect next time the game starts." % (host.capitalize(), ", ".join(msgs))}
 
 
 def refresh_one(name):
@@ -1438,6 +1705,10 @@ def mod_state(m, paths):
             return "off"
         return "missing" if not on and not off else "mixed"
     store, dest = expand(t["store"], paths), expand(t["dest"], paths)
+    if t.get("whole"):  # everything in dest (the VCS rebuilt set): no list of files, VCS changes it on its own
+        here = os.path.isdir(dest) and bool(_whole_files(dest, paths))  # (not Orion's badge-texture stores)
+        stored = os.path.isdir(store) and bool(_store_files(store))
+        return "mixed" if here and stored else "on" if here else "off" if stored else "missing"
     man = load_json(_manifest_path(m["name"]), None)
     stored = os.path.isdir(store) and bool(_store_files(store))
     if man:
@@ -1450,6 +1721,9 @@ def _history(msg):
     os.makedirs(TOGGLES, exist_ok=True)
     with open(os.path.join(TOGGLES, "history.log"), "a", encoding="utf-8") as f:
         f.write("%s  %s\n" % (dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
+
+
+SIGN_MODS = ("Real Miami Signage", "Welcome to Miami")
 
 
 def mod_set(name, on):
@@ -1472,6 +1746,15 @@ def mod_set(name, on):
     if state not in ("on", "off"):
         return {"ok": False, "msg": "Nothing changed: %s's files look %s (some on, some off, or gone). Put them all back as .dll/.asi or all as .off by hand, then try again." % (name, state)}
     fp0 = read_patch_fingerprint(paths)[0]
+    combo_on = bool((load_json(COMBO_STATE, None) or {}).get("active"))
+    toggled = {os.path.basename(expand(x, paths)).lower() for x in m["toggle"].get("files", [])}
+    if on and combo_on and toggled & {"s21carloader.dll", "carloader.dll"}:
+        return {"ok": False, "msg": "Nothing changed: the %s set is on, and %s would take over the same game reads. "
+                                    "Turn the set off first." % (COMBO_NAME.lower(), name)}
+    if on and name in SIGN_MODS:  # both rewrite the same city signs: one at a time
+        rival = next((x["name"] for x in data["mods"] if x["name"] in SIGN_MODS and x["name"] != name and mod_state(x, paths) != "off"), None)
+        if rival:
+            return {"ok": False, "msg": "Nothing changed: %s changes the same signs. Switch it off first (or use a preset)." % rival}
     if on:
         other = _car_clash(m, paths)
         if other:
@@ -1488,7 +1771,23 @@ def mod_set(name, on):
         else:
             store, dest = expand(t["store"], paths), expand(t["dest"], paths)
             mp = _manifest_path(name)
-            if on:
+            if t.get("whole"):  # move everything (same drive: renames, even for a 76 GB levels.rpf)
+                a_dir, b_dir = (store, dest) if on else (dest, store)
+                rels = _whole_files(a_dir, paths)  # Orion's badge-texture stores in the rpf folder stay where they are
+                if os.path.isdir(b_dir) and _whole_files(b_dir, paths):
+                    return {"ok": False, "msg": "Nothing changed: %s already has files (VCS installed something new while "
+                                                "these were off?). Move them out by hand first." % b_dir}
+                both = [r for r in rels if os.path.exists(os.path.join(b_dir, r))]
+                if both:
+                    return {"ok": False, "msg": "Nothing changed: Orion's badge textures use %s, and the VCS set has its own copy. "
+                                                "Switch the car packs with badges off first." % both[0]}
+                for r in rels:
+                    a, b = os.path.join(a_dir, r), os.path.join(b_dir, r)
+                    os.makedirs(os.path.dirname(b), exist_ok=True)
+                    shutil.move(a, b)
+                    done.append((a, b))
+                _prune(a_dir, rels)
+            elif on:
                 rels = _store_files(store)
                 clash = [r for r in rels if os.path.exists(os.path.join(dest, r))]
                 if clash:
@@ -1524,10 +1823,17 @@ def mod_set(name, on):
         return {"ok": False, "msg": "Nothing changed (%s)." % short_err(e)}
     _history("%s %s (%d file%s)" % (name, want, len(done), "" if len(done) == 1 else "s"))
     extra = ""
+    if not on and any(os.path.basename(f).lower() == LOADER_DLL for f in t.get("files", [])):
+        full = [x["name"] for x in data["mods"] if _car_kind(x) == "car-stream" and mod_state(x, paths) == "on"]
+        if full:  # the loader serves the full-detail car packs too
+            extra += " The vicerpf_mods loader is off with it, so %s show%s the stock car until it's back on." % (
+                ", ".join(full), "s" if len(full) == 1 else "")
     if t.get("kerosene_pose"):  # this mod needs the game's pose writer that Kerosene's Body Shape extras hook
         r = kerosene_pose_extras(park=on, paths=paths)
         extra += (" " + r["msg"]) if r.get("msg") else ""
-    if read_patch_fingerprint(paths)[0] != fp0:  # a read-patch mod changed, so Vodka's file cache is stale
+    if combo_on and not on and "carswap.dll" in toggled:
+        extra += " The %s set's add-on cars are gone with it until it's back on: sell them and save first next time." % COMBO_NAME.lower()
+    if read_patch_fingerprint(paths)[0] != fp0:  # a read-patch mod changed, so the dstorage cache is stale
         extra += dstorage_sync(paths, why="%s %s" % (name, want))
     return {"ok": True, "msg": "%s is %s. It takes effect next time the game starts.%s" % (name, want, extra)}
 
@@ -1535,8 +1841,24 @@ def mod_set(name, on):
 def _car_clash(m, paths):
     """Turning car pack m on: the name of an installed pack that already replaces the same spots (same original car), or None."""
     t = m.get("toggle") or {}
-    if (m.get("installer") or {}).get("kind") != "car-pack" or not t.get("store"):
+    kind = _car_kind(m)
+    if (m.get("installer") or {}).get("kind") == "vcs-set":  # switching every VCS mod on: none of its cars may be taken
+        hosts = {h for v in vcs_mods(paths) for h in v["hosts"]}
+        return next((x["name"] for x in load_tracked()["mods"] if _car_kind(x) and mod_state(x, paths) == "on"
+                     and _car_host(x, paths) in hosts), None)
+    if not kind or not t.get("store"):
         return None
+    if kind == "car-stream":  # one pack per GTA car across both kinds, and no streamed file another loose mod has
+        names = list(_stream_files(expand(t["store"], paths)))
+        hit = _stream_clash(m, paths, names=names)
+        return hit[0][0] if hit else None
+    host = _car_host(m, paths)
+    if host and _vcs_hosts(paths).get(host):  # a VCS car (in a rebuilt levels.rpf) has it
+        return "%s (Vice City Studio)" % _vcs_hosts(paths)[host]
+    stream_on = next((x["name"] for x in load_tracked()["mods"] if _car_kind(x) == "car-stream" and x["name"] != m["name"]
+                      and host and _car_host(x, paths) == host and mod_state(x, paths) == "on"), None)
+    if stream_on:  # a full-detail pack has this car (car pack vs car pack stays the spots check below)
+        return stream_on
     try:
         mine = {(a, o) for a, o, _, _ in _car_manifest(_read_text(os.path.join(expand(t["store"], paths), "patches.txt")) or "")}
     except ValueError:
@@ -1652,6 +1974,12 @@ def preset_apply(name, on=None):
     p = next((x for x in _presets(on)["presets"] if x["name"] == name), None)
     if not p:
         return {"ok": False, "msg": "No preset called %s." % name}
+    if not on and p.get("car_mods") == "off" and (load_json(os.path.join(STATE, "car-mods-off.json"), None) or {}).get("state") != "off":
+        # the car mods are more than their packs (light points, badge stores, add-on set): their own switch takes all out
+        r = subprocess.run([sys.executable.replace("pythonw", "python"), os.path.join(HERE, "car_mods_switch.py"), "off"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        if r.returncode:
+            return {"ok": False, "msg": "The car mods couldn't be switched off, so the preset wasn't applied: %s" % (r.stderr or r.stdout).strip()[-300:]}
     now = on.switchable() if on else _switchable()
     want = {n: bool(v) for n, v in p.get("mods", {}).items() if n in now and now[n] != bool(v)}
     order = [n for n, v in want.items() if not v] + [n for n, v in want.items() if v]
@@ -1841,6 +2169,8 @@ KINDS = {  # kind: (what it is, where it goes, note)
     "runner": ("Files for the runner's mods / plugins / scripts folders", "{runner}", ""),
     "car-pack": ("Car pack (patches.txt: replaces a car's files as the game reads them)", "{runner}\\cars",
                  "Needs Vodka's car-pack support (an Orion patch to Vodka: a Vodka update removes it, and Orion says so)."),
+    "car-stream": ("Full-detail car pack (loose streamed models, all LODs, read by the vicerpf_mods loader)", "{larp_mods}\\loose",
+                   "Needs the vicerpf_mods loader on (vicerpf_mods.dll in the runner mods folder)."),
 }
 SPECIAL = {"vise-loader.dll": "VISE", "vise-bundle.json": "VISE", "vise-luau.asi": "VISE", "vicehook.dll": "Kerosene",
            "kerosene.asi": "Kerosene", "sixm.dll": "SixM", "sixm_host.dll": "SixM", "vicerpf_mods.dll": "vicerpf_mods",
@@ -1919,7 +2249,7 @@ def _package_root(out):
     root = out
     for _ in range(4):
         ents = [e for e in os.listdir(root) if not _is_doc(e)]
-        if any(e.lower() == "patches.txt" for e in os.listdir(root)):  # a car pack's own folder
+        if any(e.lower() in ("patches.txt", STREAM_MANIFEST) for e in os.listdir(root)):  # a car pack's own folder
             break
         if len(ents) == 1 and os.path.isdir(os.path.join(root, ents[0])) and ents[0].lower() not in RUNNER_DIRS:
             root = os.path.join(root, ents[0])
@@ -2275,90 +2605,988 @@ def _plan_car_pack(src, out, root, files, man, source, data):
             "kind_note": kind_note, "file": os.path.basename(src), "page": repo_page(source or {})}
 
 
-# ---- packages that only work together with another mod: said in the preview
-DGTEX_PLUGIN = "vise-textures.asi"   # VISE's runtime texture swapper: reads {runner}\mods\textures\**\*.dgtex
-
-
-def _dgtex_target(path):
-    """(store, texture) a VISE .dgtex override names in its header, e.g. ("data/ttdb/props/ttdb_props_3_3.ttpf",
-    "3969bfefcccedd9f"), or None when it isn't one."""
-    with open(path, "rb") as f:
-        head = f.read(4096)
-    m = re.search(rb"data[\\/]ttdb[\\/][A-Za-z0-9_\\/]+\.ttpf", head)
-    if head[:4] != b"DGTX" or len(head) < 24 or not m:
-        return None
-    return m.group(0).decode().replace("\\", "/").lower(), "%016x" % struct.unpack_from("<Q", head, 16)[0]
-
-
-def _dgtex_check(root, files, data):
-    """A runner package with .dgtex texture overrides: (why it can't go in, or None; notes). It can't go in when it
-    changes a texture another installed .dgtex mod changes."""
-    mine = {f.lower(): f for f in files if f.lower().startswith("mods/textures/") and f.lower().endswith(".dgtex")}
-    if not mine:
-        return None, []
-    paths = data["paths"]
-    runner = in_folder(paths, "runner")
-    targets = {}
-    for low, f in mine.items():
-        t = _dgtex_target(os.path.join(root, *f.split("/")))
-        if not t:
-            return "%s isn't a texture file VISE can read (.dgtex)." % f, []
-        targets.setdefault(t, f)
-    # the same texture changed by a .dgtex already there (this mod's own files, on an update, don't count)
-    tex_dir = os.path.join(runner, "mods", "textures")
-    for dirpath, _, names in os.walk(tex_dir) if runner and os.path.isdir(tex_dir) else []:
-        for n in names:
-            p = os.path.join(dirpath, n)
-            rel = os.path.relpath(p, runner).replace(os.sep, "/").lower()
-            if not n.lower().endswith((".dgtex", ".dgtex" + OFF)) or rel.replace(OFF, "") in mine:
-                continue
-            try:
-                t = _dgtex_target(p)
-            except OSError:
-                continue
-            if t in targets:
-                return "It clashes with another texture mod: %s changes the same texture as %s, which is already in %s. Nothing was changed: switch that mod off first." % (targets[t].rsplit("/", 1)[-1], n, os.path.dirname(p)), []
-    notes = ["%d texture override%s for VISE's %s (%s): nothing in the game's files changes." % (
-        len(targets), "" if len(targets) == 1 else "s", DGTEX_PLUGIN, ", ".join(sorted({s.rsplit("/", 1)[-1] for s, _ in targets})))]
-    if not os.path.isfile(os.path.join(runner, "plugins", DGTEX_PLUGIN)):
-        parked = os.path.isfile(os.path.join(runner, "plugins", ".disabled", DGTEX_PLUGIN))
-        notes.append("They only show once %s is in the runner's plugins folder: it's %s." % (
-            DGTEX_PLUGIN, "parked in plugins\\.disabled" if parked else "not there now (it comes with VISE 0.9.5+)"))
-    if not (os.path.isdir(os.path.join(runner, "data", "ttdb"))
-            or os.path.isdir(os.path.join(os.path.dirname(runner), "game", "data", "ttdb"))):
-        notes.append("%s looks for the game's data\\ttdb beside the runner and finds none here, so it stays in standby until "
-                     "there's a link to it (its own installer makes runner\\data\\ttdb a junction to the game's; Orion doesn't)." % DGTEX_PLUGIN)
-    return None, notes
-
-
-S21_PAGE = GTA6FR + "/en/s21s-carloader/"
-
-
-def _s21car_check(root, files, main, data):
-    """An add-on car for s21's CarLoader (<name>.dll switch + <name>\\s21car.json, maybe carloader\\<host>.ctex textures
-    for Czft's carloader.dll): (kind label, kind note, notes), or None when it isn't one."""
-    stem = os.path.splitext(main)[0].lower()
-    low = {f.lower() for f in files}
-    if stem + "/s21car.json" not in low:
-        return None
-    paths = data["paths"]
-    mods = in_folder(paths, "larp_mods")
-    have = lambda n: os.path.exists(os.path.join(mods, n)) or os.path.exists(os.path.join(mods, n + OFF))
-    notes = ["An add-on car: s21's CarLoader adds it as a new car (no car is replaced). Spawn it with a trainer (Menyoo); "
-             "it isn't in traffic or shops."]
-    if not have("s21carloader.dll"):
-        notes.append("It won't load: s21's CarLoader isn't in %s (s21carloader.dll and its s21carloader folder, with game= in "
-                     "s21carloader.ini set to your game folder). Get it from %s." % (mods, S21_PAGE))
-    ctex = sorted(f for f in files if f.lower().startswith("carloader/") and f.lower().endswith(".ctex"))
-    if ctex and not have("carloader.dll"):
-        notes.append("Its textures (%s) need Czft's carloader.dll in the mods folder, which isn't there." % ", ".join(ctex))
-    return ("Add-on car (s21's CarLoader)",
-            "An add-on car: sell it in game and save before switching it off, or that save loads to a black screen.", notes)
-
-
-# ---- the vicerpf_mods loader (github.com/0x000NULL/vicerpf-modloader): a single DLL in the runner mods folder that serves
-# loose and rebuilt archive files to the game. Orion updates it in place from its GitHub release and can undo that.
+# ---- full-detail car packs (kind car-stream): loose streamed models for the vicerpf_mods loader
+# A pack is a folder with carstream.json (port info) and stream\<model>.<ext> files, each a loose resource: the 16-byte
+# RSC8 header, then the entry uncompressed (vicerpf FORMAT.md "Loose resources"). Installed, it is
+# {larp_mods}\loose\<pack>\ and the loader serves every file there in place of the game's file of that name (models match
+# by their name key, so _hi, _mid and the base model are separate files: a pack ships each LOD it changes). The loader reads
+# them once, at start. Two mods with a file of the same name: the first folder by name wins, so Orion keeps one pack per car.
+STREAM_MANIFEST = "carstream.json"
+STREAM_LOOSE = "{larp_mods}\\loose"
 LOADER_DLL = "vicerpf_mods.dll"
+STREAM_DOCS = ("readme", "license", "licence", "changelog", "credits", "notice")
+
+
+def _rsc8_problem(path):
+    """Why the vicerpf_mods loader would refuse (or mis-read) this loose streamed file, or None.
+    The same check as the loader's looseResourceProblem, but a file without RSC8 is refused too: a compressed or
+    plain file under stream\\ isn't a model (vicerpf: a deflated .ztyp crashed the game)."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            h = f.read(16)
+    except OSError as e:
+        return "can't be read (%s)" % short_err(e)
+    if h[:4] != b"RSC8":
+        return "isn't a loose resource (no RSC8 header)"
+    if len(h) < 16 or not h[4]:
+        return "its RSC8 header is cut short or has version 0"
+    w0, w1 = struct.unpack_from("<II", h, 8)
+    want = 16 + (w0 & 0x7FFFFFF0) + (w1 & 0xFFFFFFF0)
+    if size != want:
+        return "its RSC8 header says %d bytes, the file has %d" % (want, size)
+    if h[4] != ((w0 & 0xF) << 4 | (w1 & 0xF)):
+        return "its RSC8 version byte doesn't match its size words"
+    return None
+
+
+# ---- the 64 KB rule of streamed models (models that break it can crash the game)
+# The game maps a loose resource from its RSC8 header's own size words, and allocates each block as two separate pieces:
+# V & 0x7FFF0000 (whole 64 KB pages) and V & 0xFFF0 (the rest) for the virtual block, the same for the physical one. A
+# struct lying across the line between the two pieces is read past the end of the first (larp-image+0x32532E). The
+# game's own files never have one there; a converted model whose virtual block grew past a 64 KB line can (zion2,
+# dominator7, vectre_mid did). Vice City Studio's installer pads every virtual block it changes to whole 64 KB pages, so
+# there is one piece and no line: Orion does the same to full-detail car packs as it installs them. The padding goes
+# between the virtual and the physical block: pointers into the physical block count from its own start (0x60000000),
+# so none move. The vicerpf_mods loader only checks size == 16 + virtual + physical and a nonzero version byte.
+ZFT_PAGE = 0x10000
+ZFT_TOC = os.path.join(CARPORT, "cache", "toc")   # decrypted game TOCs, if you have them: the stock entries' sizes
+ZFT_PAD_KEY = "{mod_backups}\\zft-pad"                     # the originals of padded files
+_ZFT_COL_NAME, _ZFT_COL_LOC = 0x73BCB72DCE74F11F, 0xBA180AFB232D1B4B
+_ZFT_STOCK = {}
+
+
+def _zft_name64(name):
+    """The archive entry name hash of a file name without its extension (MurmurHash3 x64_128, low 64 bits)."""
+    m, data = 0xFFFFFFFFFFFFFFFF, name.lower().encode("ascii", "replace")
+    c1, c2 = 0x87c37b91114253d5, 0x4cf5ad432745937f
+    rotl = lambda x, r: ((x << r) | (x >> (64 - r))) & m
+
+    def fmix(k):
+        k ^= k >> 33
+        k = (k * 0xff51afd7ed558ccd) & m
+        k ^= k >> 33
+        k = (k * 0xc4ceb9fe1a85ec53) & m
+        return k ^ (k >> 33)
+    h1 = h2 = 0
+    n, nb = len(data), len(data) // 16
+    for i in range(nb):
+        k1, k2 = struct.unpack_from("<QQ", data, i * 16)
+        h1 ^= (rotl((k1 * c1) & m, 31) * c2) & m
+        h1 = (rotl(h1, 27) + h2) & m
+        h1 = (h1 * 5 + 0x52dce729) & m
+        h2 ^= (rotl((k2 * c2) & m, 33) * c1) & m
+        h2 = (rotl(h2, 31) + h1) & m
+        h2 = (h2 * 5 + 0x38495ab5) & m
+    tail, k1, k2 = data[nb * 16:], 0, 0
+    for i in range(len(tail) - 1, 7, -1):
+        k2 ^= tail[i] << ((i - 8) * 8)
+    if len(tail) > 8:
+        h2 ^= (rotl((k2 * c2) & m, 33) * c1) & m
+    for i in range(min(len(tail), 8) - 1, -1, -1):
+        k1 ^= tail[i] << (i * 8)
+    if tail:
+        h1 ^= (rotl((k1 * c1) & m, 31) * c2) & m
+    h1 ^= n
+    h2 ^= n
+    h1 = (h1 + h2) & m
+    h2 = (h2 + h1) & m
+    h1, h2 = fmix(h1), fmix(h2)
+    return (h1 + h2) & m
+
+
+def _zft_toc_sizes(d):
+    """{name hash: (virtual size, physical size)} of every resource of a decrypted TOC (vicerpf FORMAT.md)."""
+    ncol, ntr = struct.unpack_from("<HH", d, 0x20)
+    nent = struct.unpack_from("<I", d, 0x24)[0]
+    w, na, bsz = d[0x2C], struct.unpack_from("<H", d, 0x1A)[0], struct.unpack_from("<I", d, 0x1C)[0]
+    c = (0x40 + ((na * 8 + 15) & ~15) + bsz + 15) & ~15
+    cols = [struct.unpack_from("<QIIHHI", d, c + 24 * i) for i in range(ncol)]
+    dstart = (c + 24 * ncol + w - 1) // w * w
+    nmain = ncol - ntr
+    e = (dstart + nent * nmain * w + 7) & ~7
+    fmt = {1: "B", 2: "H", 4: "I"}[w]
+    ci = {cols[i][0]: i for i in range(nmain)}
+    if _ZFT_COL_NAME not in ci or _ZFT_COL_LOC not in ci:
+        return {}
+
+    def val(ent, col):
+        i = ci[col]
+        idx = struct.unpack_from("<" + fmt, d, dstart + (ent * nmain + i) * w)[0]
+        if idx == (1 << (8 * w)) - 1:
+            return None
+        at = e + cols[i][2] + cols[i][3] * idx
+        return d[at:at + cols[i][3]]
+    out = {}
+    for k in range(nent):
+        loc, nm = val(k, _ZFT_COL_LOC), val(k, _ZFT_COL_NAME)
+        if loc is not None and nm is not None:
+            w0, w1 = struct.unpack_from("<II", loc, 0)
+            out.setdefault(struct.unpack_from("<Q", nm)[0], (w0 & 0x7FFFFFF0, w1 & 0xFFFFFFF0))
+    return out
+
+
+def zft_stock_size(name):
+    """(virtual, physical) size of the game's own entry a streamed file of this name replaces, or None (car-builds' TOC
+    cache of the vehicles archives is missing, or the game has no such entry: an added part)."""
+    tocs = sorted(os.path.join(ZFT_TOC, n) for n in (os.listdir(ZFT_TOC) if os.path.isdir(ZFT_TOC) else [])
+                  if n.startswith("vehicles_") and ".rpf-" in n and n.endswith(".bin"))
+    key = tuple((p, os.path.getmtime(p)) for p in tocs)
+    if _ZFT_STOCK.get("key") != key:
+        rows = {}
+        for p in tocs:
+            try:
+                with open(p, "rb") as f:
+                    for h, s in _zft_toc_sizes(f.read()).items():
+                        rows.setdefault(h, s)
+            except Exception:
+                pass
+        _ZFT_STOCK.update(key=key, rows=rows)
+    return _ZFT_STOCK["rows"].get(_zft_name64(os.path.splitext(os.path.basename(name))[0]))
+
+
+def _zft_pieces(size, base):
+    """The pieces the game allocates for a block of this size at this address: [(start, size)]."""
+    out = []
+    for n in (size & 0x7FFF0000, size & 0xFFF0):
+        if n:
+            out.append((base, n))
+            base += n
+    return out
+
+
+def _zft_straddles(d, virt, phys):
+    """Meta items (the 'meta' structs and the list each points at) lying across the line between two pieces:
+    [(block, address, what, line)]. Found by their magic, 8-aligned, ."""
+    pieces = _zft_pieces(virt, 0x50000000) + _zft_pieces(phys, 0x60000000)
+
+    def piece(a):
+        return next((i for i, (s, n) in enumerate(pieces) if s <= a < s + n), None)
+
+    def off(a):
+        if 0x50000000 <= a < 0x50000000 + virt:
+            return 16 + a - 0x50000000
+        if 0x60000000 <= a < 0x60000000 + phys:
+            return 16 + virt + a - 0x60000000
+        return None
+    out = []
+    i = d.find(b"atem", 20)
+    while i != -1:
+        st = i - 4
+        if (st - 16) % 8 == 0 and st + 0x28 <= len(d):
+            src = 0x50000000 + st - 16 if st - 16 < virt else 0x60000000 + st - 16 - virt
+            ptr = struct.unpack_from("<Q", d, st + 0x20)[0]
+            o = off(ptr)
+            for a, n, what in ((src, 0x40, "a meta struct"),) + (((ptr, 8 + d[o + 4] * 8, "a meta item list"),)
+                                                                     if o is not None and o + 8 <= len(d) else ()):
+                p1, p2 = piece(a), piece(a + n - 1)
+                if p1 is not None and p2 is not None and p1 != p2:
+                    out.append(("virtual" if a < 0x60000000 else "physical", a, what, pieces[p2][0]))
+        i = d.find(b"atem", i + 1)
+    return out
+
+
+def zft_layout_check(path, stock_sizes=None, deep=True):
+    """How a loose streamed model (.zft and the like) fares with the game's 64 KB pieces. stock_sizes: None looks up
+    the game's own entry of that name (car-builds' TOC cache), a (virtual, physical) pair uses that, False compares to
+    nothing. deep also looks for meta items lying across a line (reads the whole file).
+    level: 'ok'; 'pad' (a changed virtual block that isn't whole 64 KB: Vice City Studio pads these, Orion too);
+    'crash' (it grew past a 64 KB line, or something lies across one: the known crash); 'bad' (the header is wrong)."""
+    r = {"file": os.path.basename(path), "path": path, "header_ok": False, "problem": None, "virt": None, "phys": None,
+         "stock_virt": None, "stock_phys": None, "virt_changed": None, "phys_changed": None, "virt_rest": 0,
+         "phys_rest": 0, "virt_split": False, "phys_split": False, "crosses_line": False, "straddles": [],
+         "needs_pad": False, "fixable": True, "level": "ok", "why": ""}
+    why = _rsc8_problem(path)
+    if why:
+        return dict(r, problem=why, level="bad", fixable=False, why=why)
+    with open(path, "rb") as f:
+        d = f.read() if deep else f.read(16)
+    w0, w1 = struct.unpack_from("<II", d, 8)
+    V, P = w0 & 0x7FFFFFF0, w1 & 0xFFFFFFF0
+    st = zft_stock_size(path) if stock_sizes is None else tuple(stock_sizes) if stock_sizes else None
+    sV, sP = st if st else (None, None)
+    r.update(header_ok=True, virt=V, phys=P, stock_virt=sV, stock_phys=sP, virt_rest=V & 0xFFF0, phys_rest=P & 0xFFF0,
+             virt_changed=None if sV is None else V != sV, phys_changed=None if sP is None else P != sP,
+             virt_split=V > ZFT_PAGE and bool(V % ZFT_PAGE), phys_split=P > ZFT_PAGE and bool(P % ZFT_PAGE),
+             crosses_line=sV is not None and bool(V % ZFT_PAGE) and V // ZFT_PAGE > sV // ZFT_PAGE)
+    if deep:
+        r["straddles"] = [{"block": b, "at": "%#x" % a, "what": w, "line": "%#x" % ln} for b, a, w, ln in _zft_straddles(d, V, P)]
+    vstr = [s for s in r["straddles"] if s["block"] == "virtual"]
+    pstr = [s for s in r["straddles"] if s["block"] == "physical"]
+    r["needs_pad"] = bool(V % ZFT_PAGE) and ((sV is not None and V > sV) or (sV is None and r["virt_split"]) or bool(vstr))
+    whys = []
+    if r["crosses_line"]:
+        whys.append("its virtual block grew from %#x to %#x, past the 64 KB line at %#x (the known crash)" % (sV, V, V & ~0xFFFF))
+    elif r["needs_pad"] and sV is not None and V > sV:
+        whys.append("its virtual block grew from %#x to %#x and isn't whole 64 KB" % (sV, V))
+    elif r["needs_pad"] and sV is None and r["virt_split"]:
+        whys.append("the game has no stock size for it and its virtual block (%#x) is split at %#x" % (V, V & ~0xFFFF))
+    for s in vstr + pstr:
+        whys.append("%s at %s lies across the %s block's line at %s" % (s["what"], s["at"], s["block"], s["line"]))
+    if pstr:
+        whys.append("padding the virtual block doesn't fix a physical one")
+    r["level"] = "crash" if r["crosses_line"] or vstr or pstr else "pad" if r["needs_pad"] else "ok"
+    r["fixable"] = not pstr
+    r["why"] = "; ".join(whys)
+    return r
+
+
+def zft_pad(path, backup_dir=None):
+    """Pad a loose streamed model's virtual block with zeros to whole 64 KB pages (rewriting the header's virtual size,
+    flag bits kept), so the game maps it as one piece. The original is copied to backup_dir first (default
+    {mod_backups}\\zft-pad\\<time>; never the mods folder). Checked by reading it back; put back on any doubt."""
+    name = os.path.basename(path)
+    why = _rsc8_problem(path)
+    if why:
+        return {"ok": False, "padded": False, "msg": "%s %s, so it wasn't padded." % (name, why)}
+    with open(path, "rb") as f:
+        d = f.read()
+    w0, w1 = struct.unpack_from("<II", d, 8)
+    V, P = w0 & 0x7FFFFFF0, w1 & 0xFFFFFFF0
+    if not V % ZFT_PAGE:
+        return {"ok": True, "padded": False, "virt": V, "msg": "%s: its virtual block is already whole 64 KB." % name}
+    nV = (V // ZFT_PAGE + 1) * ZFT_PAGE
+    if nV > 0x7FFF0000:
+        return {"ok": False, "padded": False, "msg": "%s: its virtual block would pass 2 GB." % name}
+    paths = load_tracked()["paths"]
+    if backup_dir is None:
+        backup_dir = os.path.join(expand(ZFT_PAD_KEY, paths), dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    mods = in_folder(paths, "larp_mods")
+    bd = _norm(os.path.abspath(backup_dir))
+    if (mods and (bd + os.sep).startswith(_norm(os.path.abspath(mods)) + os.sep)) or bd == _norm(os.path.dirname(os.path.abspath(path))):
+        return {"ok": False, "padded": False, "msg": "%s: the backup can't go in the mods folder or beside the file." % name}
+    os.makedirs(backup_dir, exist_ok=True)
+    stem, ext = os.path.splitext(name)
+    bak = next(x for x in [os.path.join(backup_dir, name)] + [os.path.join(backup_dir, "%s-%d%s" % (stem, i, ext))
+                                                                for i in range(2, 1000)] if not os.path.exists(x))
+    shutil.copy2(path, bak)
+    new = d[:8] + struct.pack("<II", (w0 & 0x8000000F) | nV, w1) + d[16:16 + V] + bytes(nV - V) + d[16 + V:]
+    tmp = path + ".zftpad"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(new)
+        shutil.copystat(path, tmp)
+        os.replace(tmp, path)
+        with open(path, "rb") as f:
+            back = f.read()
+        c = zft_layout_check(path, stock_sizes=False, deep=False)
+        good = (back == new and c["header_ok"] and c["virt"] == nV and c["phys"] == P and back[4] == d[4]
+                and back[16:16 + V] == d[16:16 + V] and back[16 + nV:] == d[16 + V:] and not back[16 + V:16 + nV].strip(b"\0"))
+    except Exception as e:
+        good, c = False, {"why": short_err(e)}
+    if not good:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            shutil.copy2(bak, path)
+        except OSError:
+            pass
+        return {"ok": False, "padded": False, "backup": bak, "msg": "%s: padding didn't check out (%s), so it's as it was."
+                                                                   % (name, c.get("why") or c.get("problem") or "read back differs")}
+    return {"ok": True, "padded": True, "virt_before": V, "virt": nV, "added": nV - V, "backup": bak,
+            "msg": "%s: virtual block %#x -> %#x (+%d bytes of zeros)." % (name, V, nV, nV - V)}
+
+
+def _zft_gate(pack_root, stream):
+    """The 64 KB check of a car pack's stream files (paths relative to pack_root): (to pad, warnings)."""
+    pad, warn = [], []
+    for f in stream:
+        try:
+            c = zft_layout_check(os.path.join(pack_root, *f.split("/")))
+        except Exception as e:
+            warn.append("%s couldn't be checked (%s)" % (f.rsplit("/", 1)[-1], short_err(e)))
+            continue
+        if c["needs_pad"] and c["fixable"]:
+            pad.append(f)
+        if c["level"] == "crash" or (c["level"] == "pad" and not c["fixable"]):
+            warn.append("%s: %s" % (c["file"], c["why"]))
+    return pad, warn
+
+
+def car_files_check(fix=False, progress=None):
+    """Check the streamed models of every installed full-detail car pack (and any other folder in the loader's loose
+    folder) against the 64 KB rule. fix pads the ones that need it where they are (game closed; originals kept in
+    {mod_backups}\\zft-pad). Returns {"ok", "msg", "packs": [{name, folder, state, files, bad: [check...]}]}."""
+    if fix and game_running():
+        return {"ok": False, "msg": "Close the game first."}
+    data = load_tracked()
+    paths = data["paths"]
+    folders, seen = [], set()
+    for m in data["mods"]:
+        if _car_kind(m) != "car-stream":
+            continue
+        t, st = m.get("toggle") or {}, mod_state(m, paths)
+        top = expand(t.get("dest", "") if st in ("on", "mixed") else t.get("store", ""), paths)
+        folders.append((m["name"], top, st))
+        seen.add(_norm(expand(t.get("dest", ""), paths)))
+    loose = in_folder(paths, "larp_mods", "loose")
+    for d in sorted(os.listdir(loose)) if loose and os.path.isdir(loose) else []:
+        p = os.path.join(loose, d)
+        if os.path.isdir(p) and _norm(p) not in seen:
+            folders.append(("%s (loose folder Orion doesn't track)" % d, p, "on"))
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    packs, nfiles, fixed, failed = [], 0, [], []
+    for name, top, st in folders:
+        if not top or unresolved(top) or not os.path.isdir(top):
+            packs.append({"name": name, "folder": top, "state": st, "files": 0, "bad": [], "missing": True})
+            continue
+        _p(progress, "Checking %s..." % name)
+        bad, files = [], _stream_files(top)
+        for n, rel in sorted(files.items()):
+            if os.path.splitext(n)[1].lower() not in (".zft", ".zdr", ".zdd", ".ztd", ".zbn", ".zmt", ".ztyp"):
+                continue
+            nfiles += 1
+            c = zft_layout_check(os.path.join(top, rel))
+            if c["level"] == "ok":
+                continue
+            c["rel"] = rel
+            if fix and c["needs_pad"] and c["fixable"]:
+                r = zft_pad(c["path"], os.path.join(expand(ZFT_PAD_KEY, paths), "%s-%s" % (_slug(os.path.basename(top)), ts)))
+                (fixed if r["ok"] else failed).append("%s (%s)" % (r["msg"], name))
+                if r["ok"]:
+                    c = dict(zft_layout_check(c["path"]), rel=rel, padded=r)
+                    if c["level"] == "ok":
+                        continue
+            bad.append(c)
+        packs.append({"name": name, "folder": top, "state": st, "files": len(files), "bad": bad})
+    bad = [(p["name"], c) for p in packs for c in p["bad"]]
+    crash = [x for x in bad if x[1]["level"] == "crash"]
+    if not bad:
+        msg = "Checked %d model file%s in %d car pack%s: none breaks the 64 KB rule.%s" % (
+            nfiles, "" if nfiles == 1 else "s", len(packs), "" if len(packs) == 1 else "s",
+            " Padded %d." % len(fixed) if fixed else "")
+    else:
+        msg = "%d of %d model files break the 64 KB rule (%d of them the known crash): %s.%s" % (
+            len(bad), nfiles, len(crash), "; ".join("%s in %s: %s" % (c["file"], n, c["why"]) for n, c in (crash or bad)[:4]),
+            " Reinstall those packs (the installer pads them now), or run  gta6tools.py cars-check --fix  with the game closed."
+            if not fix else "")
+    if fixed:
+        _history("Crash guard (Check car files): padded %d streamed model(s) to whole 64 KB virtual blocks: %s"
+                 % (len(fixed), "; ".join(fixed)))
+    if failed:
+        msg += " Couldn't pad: " + "; ".join(failed[:4]) + "."
+    return {"ok": not bad and not failed, "msg": msg, "packs": packs, "checked": nfiles, "fixed": fixed, "failed": failed}
+
+
+def _stream_files(folder):
+    """{file name lower-case: path relative to folder} of every file under folder\\stream (the loader matches by name)."""
+    out = {}
+    top = os.path.join(folder, "stream")
+    for dirpath, _dirs, names in os.walk(top):
+        for n in names:
+            out.setdefault(n.lower(), os.path.relpath(os.path.join(dirpath, n), folder))
+    return out
+
+
+def vicerpf_loader_state(paths):
+    """'on', 'off' (renamed .off: Two-Car Garages' switch) or 'missing': the loader that serves loose files."""
+    p = in_folder(paths, "larp_mods", LOADER_DLL)
+    if not p:
+        return "missing"
+    return "on" if os.path.isfile(p) else "off" if os.path.isfile(p + OFF) else "missing"
+
+
+_PORTS = {}
+
+
+def _own_builds():
+    """{pack name lower-case: (car-builds folder, port.json)} for car-builds' own builds (cached for a few seconds)."""
+    if _PORTS.get("t", 0) > time.time() - 5:
+        return _PORTS["v"]
+    ports = {}
+    cars_dir = os.path.join(CARPORT, "cars")
+    for d in os.listdir(cars_dir) if os.path.isdir(cars_dir) else []:
+        pj = load_json(os.path.join(cars_dir, d, "port.json"), None)
+        if pj and pj.get("pack_name"):
+            ports[pj["pack_name"].lower()] = (d, pj)
+    _PORTS.update(t=time.time(), v=ports)
+    return ports
+
+
+def _car_kind(m):
+    k = (m.get("installer") or {}).get("kind")
+    return k if k in ("car-pack", "car-stream") else None
+
+
+def _car_host(m, paths, ports=None):
+    """The GTA car a car pack (either kind) replaces, lower-case, or ''."""
+    own = m.get("car") or {}
+    if own.get("host"):
+        return own["host"].lower()
+    t = m.get("toggle") or {}
+    pack = os.path.basename(expand(t.get("dest", ""), paths)) if t.get("dest") else ""
+    if _car_kind(m) == "car-stream":
+        for top in (expand(t.get("dest", ""), paths), expand(t.get("store", ""), paths)):
+            info = load_json(os.path.join(top, STREAM_MANIFEST), None) if top else None
+            if info and info.get("host"):
+                return str(info["host"]).lower()
+    d, pj = (ports if ports is not None else _own_builds()).get(pack.lower(), (None, {}))
+    return (pj.get("host") or (pack.rsplit("-", 1)[-1] if "-" in pack else "")).lower()
+
+
+def _stream_clash(m, paths, host=None, names=None, skip=None):
+    """Who is in the way of car pack m (or of a new pack with this host / these stream file names) being on:
+    [(name, why)]. Another car pack of either kind that is on for the same GTA car, and for streamed files any
+    other loose mod with a file of the same name (the loader would use only the first)."""
+    data = load_tracked()
+    host = host if host is not None else (_car_host(m, paths) if m else "")
+    out = []
+    ports = _own_builds()
+    for x in data["mods"]:
+        if (m and x["name"] == m["name"]) or (skip and x["name"] == skip) or not _car_kind(x):
+            continue
+        if host and _car_host(x, paths, ports) == host and mod_state(x, paths) == "on":
+            out.append((x["name"], "it replaces the %s too" % host))
+    vh = _vcs_hosts(paths).get(host) if host else None
+    if vh:
+        out.append(("%s (Vice City Studio)" % vh, "it replaces the %s too: uninstall it in VCS, or switch %s off" % (host, VCS_NAME)))
+    if names:
+        loose = in_folder(paths, "larp_mods", "loose")
+        own = {_norm(expand((m or {}).get("toggle", {}).get("dest", ""), paths))} if m else set()
+        if skip:
+            sm = next((x for x in data["mods"] if x["name"] == skip), None)
+            if sm and (sm.get("toggle") or {}).get("dest"):
+                own.add(_norm(expand(sm["toggle"]["dest"], paths)))
+        for d in sorted(os.listdir(loose)) if loose and os.path.isdir(loose) else []:
+            p = os.path.join(loose, d)
+            if _norm(p) in own or not os.path.isdir(p):
+                continue
+            both = set(names) & set(_stream_files(p))
+            if both:
+                who = next((x["name"] for x in data["mods"] if _norm(expand((x.get("toggle") or {}).get("dest", ""), paths)) == _norm(p)), d)
+                if not any(o == who for o, _ in out):
+                    out.append((who, "it has %d of the same streamed files (like %s)" % (len(both), sorted(both)[0])))
+    return out
+
+
+def _plan_car_stream(src, out, root, files, man, source, data):
+    """A full-detail car pack: carstream.json + stream\\ files go to {larp_mods}\\loose\\<pack>."""
+    paths = data["paths"]
+    sub = man.rsplit("/", 1)[0] if "/" in man else ""
+    pack_root = os.path.join(root, *sub.split("/")) if sub else root
+    pfiles = sorted(f[len(sub) + 1:] if sub else f for f in files if not sub or f.startswith(sub + "/"))
+    skipped = [f for f in files if sub and not f.startswith(sub + "/")]
+    # vcsadd\ (the Studio's .vcsadd data: hide lists, lamp points) needs a rebuilt archive that our loader can't take
+    # from a loose folder yet; it stays in the pack's zip and is not placed in the game
+    held = [f for f in pfiles if f.lower().startswith("vcsadd/")]
+    pfiles = [f for f in pfiles if f not in held]
+    skipped += [(sub + "/" if sub else "") + f for f in held]
+    try:
+        with open(os.path.join(pack_root, STREAM_MANIFEST), encoding="utf-8-sig") as fh:
+            info = json.load(fh)
+        if not isinstance(info, dict):
+            raise ValueError("not an object")
+    except Exception as e:
+        return {"ok": False, "msg": "Its carstream.json doesn't read (%s). Nothing was changed." % short_err(e)}
+    host = str(info.get("host") or "").strip().lower()
+    if not re.match(r"^[a-z0-9_]{2,40}$", host):
+        return {"ok": False, "msg": "Its carstream.json doesn't say which GTA car it replaces (\"host\", like \"sultan\"). Nothing was changed."}
+    name0, ver0 = _name_version(src)
+    pack = _slug(str(info.get("pack_name") or (sub.rsplit("/", 1)[-1] if sub else "") or name0.replace(" ", "-")))
+    if pack.lower() in ("rpf", "stream") or len(pack) > 60:
+        return {"ok": False, "msg": "The pack name %s can't be used. Nothing was changed." % pack}
+    version = str(info.get("version") or ver0 or "") or (
+        dt.datetime.fromtimestamp(os.path.getmtime(src)).strftime("%Y-%m-%d") if os.path.isfile(src) else "?")
+    stream = [f for f in pfiles if f.lower().startswith("stream/")]
+    declared = {str(e.get("file") or "").replace("\\", "/").lower() for e in info.get("store_textures") or []
+                if isinstance(e, dict)} if isinstance(info.get("store_textures"), list) else set()
+    other = [f for f in pfiles if f not in stream and f.lower() != STREAM_MANIFEST and f.lower() not in declared
+             and not ("/" not in f and os.path.splitext(f.lower())[0].startswith(STREAM_DOCS))]
+    if other:
+        return {"ok": False, "msg": "A full-detail car pack holds only carstream.json, stream\\ files, the badge pictures its "
+                                    "carstream.json lists and a read-me, and this one also has %s. Nothing was changed: ask "
+                                    "." % other[0]}
+    tex, tprobs = _storetex_check(info, pack_root, pfiles, paths)
+    if tprobs:
+        return {"ok": False, "msg": "Its badge textures can't go in: " + "; ".join(tprobs[:4]) + ". Nothing was changed."}
+    if not stream:
+        return {"ok": False, "msg": "Its stream folder is empty: there's no model in it. Nothing was changed."}
+    probs, names = [], {}
+    for f in stream:
+        n = f.rsplit("/", 1)[-1].lower()
+        if n in names:
+            probs.append("two files are called %s (the loader would use one)" % n)
+        names[n] = f
+        why = _rsc8_problem(os.path.join(pack_root, *f.split("/")))
+        if why:
+            probs.append("%s %s" % (f, why))
+    if probs:
+        return {"ok": False, "msg": "This car pack can't go in: " + "; ".join(probs[:5]) + ". Nothing was changed."}
+    zft_pad_list, zft_warn = _zft_gate(pack_root, stream)
+    dest_key = STREAM_LOOSE + "\\" + pack
+    dest = expand(dest_key, paths)
+    if unresolved(dest):
+        return {"ok": False, "msg": need_folder(unresolved(dest))}
+    target = next((m for m in data["mods"] if _norm((m.get("toggle") or {}).get("dest", "")) == _norm(dest_key)), None)
+    notes = []
+    if target:
+        if _car_kind(target) != "car-stream" or not (target.get("toggle") or {}).get("store"):
+            return {"ok": False, "msg": "%s already uses loose\\%s another way: move that folder away first." % (target["name"], pack)}
+        state = mod_state(target, paths)
+        if state not in ("on", "off"):
+            return {"ok": False, "msg": "%s's files look %s right now (some on, some off, or gone): sort that out by hand first." % (target["name"], state)}
+        notes.append("Updates %s from %s to %s. The old version is kept in mod-backups." % (
+            target["name"], (target.get("installer") or {}).get("version") or "?", version))
+        if state == "off":
+            notes.append("It's turned off, so it stays off: switch it on when you want it.")
+    elif os.path.exists(dest):
+        return {"ok": False, "msg": "There's already a folder loose\\%s that Orion doesn't know: move it away first." % pack}
+    if zft_pad_list or zft_warn:  # the 64 KB rule : see zft_layout_check
+        bad = [f.rsplit("/", 1)[-1] for f in zft_pad_list]
+        notes.append("WARNING, crash guard: %s%s" % (
+            "%d model file%s break%s the game's 64 KB rule (%s%s). Orion pads %s with zeros to whole 64 KB blocks as it "
+            "installs (as Vice City Studio's installer does), and keeps the originals in mod-backups\\zft-pad. " % (
+                len(bad), "" if len(bad) == 1 else "s", "s" if len(bad) == 1 else "", ", ".join(bad[:6]),
+                " and %d more" % (len(bad) - 6) if len(bad) > 6 else "", "it" if len(bad) == 1 else "them") if bad else "",
+            "Found: " + "; ".join(zft_warn[:4]) + "." if zft_warn else ""))
+    clash = _stream_clash(None, paths, host=host, names=list(names), skip=target["name"] if target else None)
+    start_off = bool(clash) and not target
+    if clash:
+        notes.append("%s: %s. %s" % (clash[0][0], clash[0][1], "It goes in switched off: pick it in Custom cars." if start_off
+                                     else "Turning it on will need that one off first (pick it in Custom cars)."))
+    loader = vicerpf_loader_state(paths)
+    if loader != "on":
+        notes.append("The vicerpf_mods loader is %s, so the game shows the stock %s until it's on (Two-Car Garages' switch, "
+                     "or put vicerpf_mods.dll back in the runner mods folder)." % (loader, host))
+    if tex:  # badge pictures: each car has its own donor textures, never another pack's
+        keys = {(e["store"], e["texture"]) for e in tex}
+        for x in data["mods"]:
+            if target and x["name"] == target["name"]:
+                continue
+            hit = next((e for e in (x.get("store_textures") or {}).get("list") or [] if (e["store"], e["texture"]) in keys), None)
+            if hit:
+                return {"ok": False, "msg": "%s already uses the badge texture %s in %s, and each car needs its own. Nothing was "
+                                            "changed: switch one of them off." % (x["name"], hit["texture"], hit["store"])}
+        stores = sorted({e["store"] for e in tex})
+        notes.append("Badges: %d decal%s (store textures) in %s. While it's on, Orion rebuilds %s into the loader's rpf folder "
+                     "(about 1.3 GB each, game closed)." % (len(tex), "" if len(tex) == 1 else "s", ", ".join(stores),
+                                                            "that store" if len(stores) == 1 else "those stores"))
+        mine = _storetex_mine(paths)
+        for s in stores:
+            others = _storetex_others(data, s, mine)
+            if others:
+                notes.append("But %s already has its own rebuilt %s, and Orion never overwrites another mod's store, so the "
+                             "badges stay stock until that's gone." % (others[0][0], s))
+    lods = sorted(n for n in names if n.startswith(host))
+    notes.append("Models: %s (%d file%s, %.1f MB)." % (", ".join(lods[:6]) or ", ".join(sorted(names)[:6]), len(names),
+                 "" if len(names) == 1 else "s", sum(os.path.getsize(os.path.join(pack_root, *f.split("/"))) for f in stream) / 1048576.0))
+    if not lods:
+        notes.append("None of its files is named after the %s, so check it really replaces that car." % host)
+    car = {k: str(info[k]) for k in ("title", "short", "about", "source", "origin", "port") if info.get(k)}
+    car["host"] = host
+    label, _, kind_note = KINDS["car-stream"]
+    nm = target["name"] if target else (str(info.get("name") or "") or "%s %s (full detail)" % (car.get("short") or name0, host))
+    return {"ok": True, "name": nm, "version": version, "kind": "car-stream", "kind_label": label, "dest_key": dest_key,
+            "dest": dest, "root": os.path.relpath(pack_root, os.path.dirname(out)), "files": pfiles, "skipped": skipped,
+            "prefix": "", "version_guess": False, "vise_set": {}, "main": STREAM_MANIFEST,
+            "action": "update" if target else "install", "target": target["name"] if target else None, "source": source,
+            "notes": notes, "kind_note": kind_note, "file": os.path.basename(src), "page": repo_page(source or {}),
+            "car": car, "start_off": start_off, "store_textures": tex, "zft_pad": zft_pad_list, "zft_warn": zft_warn}
+
+
+# ---- badge textures of full-detail car packs (carstream.json "store_textures", packs 1.1 on)
+# Badges and decals live in the game's texture stores (data\ttdb\...\*.ttpf), not in the models. A pack lists each picture
+# it changes: {"store": "data/ttdb/props/ttdb_props_3_3.ttpf", "texture": "<16 hex>", "file": "textures/<store>/<texture>.png",
+# "sha1": ...}, one donor texture per car (never shared). Those PNGs aren't loose files: Orion keeps them in
+# {mod_backups}\store-textures\<pack>\<store>\<texture>.png (vicerpf's own layout) and, whenever a pack goes on or off,
+# merges the switched-on packs' pictures into one tree (on D:) and rebuilds each store they touch with
+# `vicerpf mod pack` into the loader's rpf folder ({larp_mods}\rpf), which the vicerpf_mods loader serves in place of the
+# game's store (about 1.2-1.3 GB each). Orion never overwrites a store another mod put there (VCS, other vicerpf mods, a
+# loose whole file): it refuses and says who has it. state\storetex\owned.json lists the stores Orion wrote (size and time),
+# so only those are ever replaced or removed, and the one before is kept in {mod_backups}\store-textures\previous.
+STORETEX = os.path.join(STATE, "storetex")
+STORETEX_OWNED = os.path.join(STORETEX, "owned.json")
+STORETEX_LAST = os.path.join(STORETEX, "last.json")
+STORETEX_KEY = "{mod_backups}\\store-textures"
+STORETEX_LOCK = threading.Lock()
+STORETEX_MAX_PNG = 64 * 1024 ** 2
+VICERPF_EXES = (os.path.join(DATA, "tools", "vicerpf.exe"),   # github.com/0x000NULL/vicerpf 0.5.0, put there by you
+                os.path.join(DATA, "tools", "vicerpf-0.5.0", "vicerpf-v0.5.0-windows-x64", "vicerpf.exe"),
+                os.path.join(os.path.dirname(DATA), "Vice City Studio", "tools", "vicerpf.exe"))
+BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS: the rebuild yields to the game and to other work
+
+
+def _sha1(path):
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _storetex_check(info, pack_root, pfiles, paths):
+    """carstream.json's "store_textures", checked against the pack's files and the game: (entries, problems)."""
+    raw = info.get("store_textures")
+    if raw in (None, []):
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["its store_textures isn't a list"]
+    have = {f.lower(): f for f in pfiles}
+    game = paths.get("game") or ""
+    out, probs, seen = [], [], set()
+    for i, e in enumerate(raw, 1):
+        if not isinstance(e, dict):
+            probs.append("store_textures item %d isn't an object" % i)
+            continue
+        store = str(e.get("store") or "").replace("\\", "/").strip("/").lower()
+        tex = str(e.get("texture") or "").lower()
+        f = str(e.get("file") or "").replace("\\", "/")
+        sha = str(e.get("sha1") or "").lower()
+        if ".." in store or not re.match(r"^[a-z0-9_]+(/[a-z0-9_]+)*\.ttpf$", store):
+            probs.append("item %d names the store %r (want a game path like data/ttdb/props/ttdb_props_3_3.ttpf)" % (i, store))
+            continue
+        if not re.match(r"^[0-9a-f]{16}$", tex):
+            probs.append("item %d's texture %r isn't a 16-digit hex name" % (i, tex))
+            continue
+        if f.lower() != "textures/%s/%s.png" % (store, tex):
+            probs.append("item %d's file should be textures/%s/%s.png" % (i, store, tex))
+            continue
+        if not re.match(r"^[0-9a-f]{40}$", sha):
+            probs.append("item %d has no sha1" % i)
+            continue
+        if (store, tex) in seen:
+            probs.append("texture %s is listed twice" % tex)
+            continue
+        seen.add((store, tex))
+        real = have.get(f.lower())
+        p = os.path.join(pack_root, *real.split("/")) if real else ""
+        if not real or not os.path.isfile(p):
+            probs.append("%s isn't in the pack" % f)
+            continue
+        if os.path.getsize(p) > STORETEX_MAX_PNG:
+            probs.append("%s is unexpectedly big" % f)
+            continue
+        with open(p, "rb") as fh:
+            if fh.read(8) != b"\x89PNG\r\n\x1a\n":
+                probs.append("%s isn't a PNG" % f)
+                continue
+        if _sha1(p) != sha:
+            probs.append("%s doesn't match its sha1 (damaged or changed)" % f)
+            continue
+        if game and os.path.isdir(game) and not os.path.isfile(os.path.join(game, *store.split("/"))):
+            probs.append("the game has no %s" % store)
+            continue
+        out.append({"store": store, "texture": tex, "file": real, "sha1": sha})
+    return out, probs
+
+
+def _storetex_copy(root, tex, tdir):
+    """The pack's badge PNGs into tdir\\<store>\\<texture>.png, each checked against its sha1."""
+    for e in tex:
+        b = os.path.join(tdir, *e["store"].split("/"), e["texture"] + ".png")
+        os.makedirs(os.path.dirname(b), exist_ok=True)
+        shutil.copy2(os.path.join(root, *e["file"].split("/")), b)
+        if _sha1(b) != e["sha1"]:
+            raise ValueError("%s changed while it was copied" % e["file"])
+
+
+def _storetex_rpf(paths):
+    """The loader's rpf folder (the vicerpf_mods loader serves the rebuilt files there), or ''."""
+    return in_folder(paths, "larp_mods", "rpf")
+
+
+def _storetex_mine(paths):
+    """{store: full path} of the rebuilt stores Orion wrote into the loader's rpf folder that are still as it left them."""
+    rpf = _storetex_rpf(paths)
+    out = {}
+    for s, rec in ((load_json(STORETEX_OWNED, None) or {}).get("stores") or {}).items():
+        p = os.path.join(rpf, *s.split("/")) if rpf else ""
+        try:
+            st = os.stat(p) if p and _norm(rec.get("rpf", "")) == _norm(rpf) else None
+        except OSError:
+            st = None
+        if st and st.st_size == rec.get("size") and int(st.st_mtime) == rec.get("mtime"):
+            out[s] = p
+    return out
+
+
+def _whole_files(top, paths):
+    """_store_files(top) less Orion's badge-texture stores (VCS's switch moves the rpf folder, but only VCS's files)."""
+    mine = {_norm(p) for p in _storetex_mine(paths).values()}
+    return [r for r in _store_files(top) if _norm(os.path.join(top, r)) not in mine]
+
+
+def _storetex_wanted(data):
+    """{store: [{pack, texture, sha1, png}]} of the switched-on full-detail packs with badge textures."""
+    paths = data["paths"]
+    out = {}
+    for m in data["mods"]:
+        st = m.get("store_textures") or {}
+        if _car_kind(m) != "car-stream" or not st.get("list") or mod_state(m, paths) != "on":
+            continue
+        top = expand(st["dir"], paths)
+        for e in st["list"]:
+            out.setdefault(e["store"], []).append({"pack": m["name"], "texture": e["texture"], "sha1": e["sha1"],
+                                                   "png": os.path.join(top, *e["store"].split("/"), e["texture"] + ".png")})
+    return out
+
+
+def _storetex_sig(items):
+    return sorted("%s:%s" % (x["texture"], x["sha1"]) for x in items)
+
+
+def _storetex_others(data, store, mine):
+    """Who else gives the game its own copy of this store: [(who, where)]. Orion never overwrites any of them."""
+    paths = data["paths"]
+    rel = store.split("/")
+    out = []
+    rpf = _storetex_rpf(paths)
+    p = os.path.join(rpf, *rel) if rpf else ""
+    if p and os.path.exists(p) and store not in mine:
+        st = load_json(os.path.join(in_folder(paths, "larp_mods"), "vicerpf", "mods.json"), None) or {}
+        who = [str(v.get("name")) for v in st.get("mods") or [] if isinstance(v, dict)
+               and any(str(f).replace("\\", "/").lower().startswith(store) for f in v.get("files") or [])]
+        out.append(("Vice City Studio / vicerpf mod%s %s" % ("s" if len(who) > 1 else "", ", ".join(who)) if who
+                    else "a mod Orion doesn't know (not Orion's own)", p))
+    vset = next((m for m in data["mods"] if (m.get("installer") or {}).get("kind") == "vcs-set"), None)
+    if vset and (vset.get("toggle") or {}).get("store"):
+        q = os.path.join(expand(vset["toggle"]["store"], paths), *rel)
+        if os.path.exists(q):
+            out.append(("%s (switched off now: it comes back when switched on)" % VCS_NAME, q))
+    loose = in_folder(paths, "larp_mods", "loose")
+    for d in sorted(os.listdir(loose)) if loose and os.path.isdir(loose) else []:
+        q = os.path.join(loose, d, *rel)
+        if os.path.exists(q):  # the loader serves a whole file below the game folder from loose\<mod>\ too
+            who = next((x["name"] for x in data["mods"] if _norm(expand((x.get("toggle") or {}).get("dest", ""), paths))
+                        == _norm(os.path.join(loose, d))), d)
+            out.append(("%s (a loose whole store)" % who, q))
+    return out
+
+
+def _vicerpf_exe():
+    return next((p for p in VICERPF_EXES if os.path.isfile(p)), None)
+
+
+def _vicerpf_names():
+    """vicerpf's name list, from a copy on Orion's drive (state\\storetex\\names.txt) so the rebuild doesn't read C:."""
+    src = os.path.join(os.environ.get("LOCALAPPDATA", ""), "vicerpf", "names.txt")
+    dst = os.path.join(STORETEX, "names.txt")
+    try:
+        if os.path.isfile(src) and (not os.path.isfile(dst) or os.path.getsize(dst) != os.path.getsize(src)):
+            shutil.copyfile(src, dst + ".tmp")
+            os.replace(dst + ".tmp", dst)
+    except OSError:
+        pass
+    return dst if os.path.isfile(dst) else None
+
+
+def _vicerpf_run(exe, args, timeout=1800):
+    """vicerpf at below-normal priority, its temp files on Orion's drive. -> (exit code, output)."""
+    tmp = os.path.join(STORETEX, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    env = dict(os.environ, TEMP=tmp, TMP=tmp)
+    r = subprocess.run([exe] + args, capture_output=True, timeout=timeout, env=env, cwd=STORETEX,
+                       creationflags=NO_WINDOW | BELOW_NORMAL)
+    return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+
+def _storetex_keep(path, store, paths):
+    """Move Orion's own store aside into {mod_backups}\\store-textures\\previous (one kept per store)."""
+    prev = os.path.join(expand(STORETEX_KEY, paths), "previous", *store.split("/"))
+    os.makedirs(os.path.dirname(prev), exist_ok=True)
+    if os.path.exists(prev):
+        os.remove(prev)
+    shutil.move(path, prev)
+    return prev
+
+
+def storetex_pending(data=None):
+    """Would storetex_sync change anything? Quick: no hashing, no vicerpf."""
+    data = data or load_tracked()
+    wanted = _storetex_wanted(data)
+    owned = (load_json(STORETEX_OWNED, None) or {}).get("stores") or {}
+    if not wanted and not owned:
+        return False
+    mine = _storetex_mine(data["paths"])
+    return any(s not in mine or (owned.get(s) or {}).get("sig") != _storetex_sig(items) for s, items in wanted.items()) \
+        or any(s not in wanted for s in owned)
+
+
+def storetex_view(data):
+    """{pack name: {count, stores, state, cls}} for the full-detail packs with badge textures (Custom cars)."""
+    paths = data["paths"]
+    owned = (load_json(STORETEX_OWNED, None) or {}).get("stores") or {}
+    mine, last, out = None, None, {}
+    for m in data["mods"]:
+        lst = (m.get("store_textures") or {}).get("list") or []
+        if _car_kind(m) != "car-stream" or not lst:
+            continue
+        stores = sorted({e["store"] for e in lst})
+        state, cls = "", ""
+        if mod_state(m, paths) == "on":
+            mine = _storetex_mine(paths) if mine is None else mine
+            last = (load_json(STORETEX_LAST, None) or {}) if last is None else last
+            if all(e["store"] in mine and "%s:%s" % (e["texture"], e["sha1"]) in (owned.get(e["store"]) or {}).get("sig", [])
+                   for e in lst):
+                state, cls = "in game", "ok"
+            else:
+                why = next((p["msg"] for p in last.get("problems") or [] if p.get("store") in stores), None)
+                state, cls = ("not in game: " + why, "bad") if why else ("waiting for a rebuild (Rebuild badges)", "watch")
+        out[m["name"]] = {"count": len(lst), "stores": stores, "state": state, "cls": cls}
+    return out
+
+
+def storetex_sync(progress=None, force=False):
+    """Make the loader's rpf folder hold exactly the badge-texture stores the switched-on packs need (game closed).
+    force rebuilds the needed stores even when they look current. -> {ok, msg, changed}"""
+    if not STORETEX_LOCK.acquire(blocking=False):
+        return {"ok": False, "msg": "Badge textures: a rebuild is already running.", "changed": False, "busy": True}
+    try:
+        os.makedirs(STORETEX, exist_ok=True)
+        r = _storetex_sync(progress, force)
+    except Exception as e:
+        r = {"ok": False, "msg": "Badge textures: nothing more changed (%s)." % short_err(e), "changed": False, "problems": []}
+    finally:
+        STORETEX_LOCK.release()
+    if r.get("changed") or r.get("problems") or not r["ok"]:
+        save_json(STORETEX_LAST, {"when": now_iso(), "ok": r["ok"], "msg": r["msg"], "problems": r.get("problems") or []})
+    return r
+
+
+def _storetex_sync(progress, force):
+    say = lambda s: _p(progress, s)
+    if game_running():
+        return {"ok": False, "msg": "Badge textures: close the game first (nothing changed).", "changed": False}
+    data = load_tracked()
+    paths = data["paths"]
+    rec = load_json(STORETEX_OWNED, None) or {"stores": {}}
+    owned = rec.setdefault("stores", {})
+    wanted = _storetex_wanted(data)
+    if not wanted and not owned:
+        return {"ok": True, "msg": "", "changed": False}
+    rpf = _storetex_rpf(paths)
+    if not rpf:
+        return {"ok": False, "msg": "Badge textures: " + need_folder("larp_mods"), "changed": False}
+    mine = _storetex_mine(paths)
+    problems, build = [], {}
+    for store, items in sorted(wanted.items()):
+        dup = sorted({x["texture"] for x in items if sum(y["texture"] == x["texture"] for y in items) > 1})
+        if dup:
+            problems.append({"store": store, "msg": "two switched-on packs (%s) change the same texture %s in %s: switch one off" % (
+                ", ".join(sorted({x["pack"] for x in items if x["texture"] in dup})), dup[0], store)})
+            continue
+        if not force and store in mine and owned.get(store, {}).get("sig") == _storetex_sig(items):
+            continue  # already in place
+        others = _storetex_others(data, store, mine)
+        if others:
+            problems.append({"store": store, "msg": "%s already has its own rebuilt %s (%s), and Orion never overwrites another "
+                                                    "mod's store" % (others[0][0], store, others[0][1])})
+            continue
+        build[store] = items
+    remove = [s for s in owned if s not in wanted]
+    game = paths.get("game") or ""
+    if build:
+        exe = _vicerpf_exe()
+        if not exe:
+            return {"ok": False, "msg": "Badge textures: vicerpf.exe not found (%s): nothing changed." % VICERPF_EXES[0], "changed": False}
+        if not os.path.isdir(game):
+            return {"ok": False, "msg": "Badge textures: " + need_folder("game"), "changed": False}
+        if os.path.splitdrive(os.path.abspath(STORETEX))[0].upper() == "C:":
+            return {"ok": False, "msg": "Badge textures: Orion's data folder is on C:, and the rebuild only runs on another drive "
+                                        "(each store is about 1.3 GB). Nothing changed.", "changed": False}
+        need = sum(os.path.getsize(os.path.join(game, *s.split("/"))) for s in build)
+        for where in {os.path.splitdrive(os.path.abspath(STORETEX))[0].upper(): STORETEX,
+                      os.path.splitdrive(os.path.abspath(rpf))[0].upper(): os.path.dirname(rpf)}.values():
+            free = shutil.disk_usage(where).free
+            if free < need * 1.1 + 2 * 1024 ** 3:
+                return {"ok": False, "msg": "Badge textures: %s has %.1f GB free and the rebuild needs about %.1f GB. Nothing changed." % (
+                    os.path.splitdrive(os.path.abspath(where))[0] or where, free / 1024 ** 3, (need * 1.1 + 2 * 1024 ** 3) / 1024 ** 3),
+                        "changed": False}
+    done, removed, notes = [], [], []
+    if build:
+        tree, out = os.path.join(STORETEX, "tree"), os.path.join(STORETEX, "build")
+        for d in (tree, out):
+            if os.path.isdir(d):
+                shutil.rmtree(d)  # (this function's own work folders)
+        say("Badge textures: checking %d picture%s..." % (sum(map(len, build.values())), "" if sum(map(len, build.values())) == 1 else "s"))
+        for store in sorted(build):
+            bad = None
+            for x in build[store]:
+                if not os.path.isfile(x["png"]) or _sha1(x["png"]) != x["sha1"]:
+                    bad = "%s's picture %s is missing or damaged (%s): reinstall it" % (x["pack"], x["texture"], x["png"])
+                    break
+                dst = os.path.join(tree, *store.split("/"), x["texture"] + ".png")
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(x["png"], dst)
+            if bad:
+                problems.append({"store": store, "msg": bad})
+                shutil.rmtree(os.path.join(tree, *store.split("/")), ignore_errors=True)
+                del build[store]
+    if build:
+        names = _vicerpf_names()
+        say("Badge textures: rebuilding %s (about 30 s and 1.3 GB each)..." % ", ".join(sorted(build)))
+        code, txt = _vicerpf_run(exe, ["mod", "pack"] + (["--names", names] if names else []) + ["--out", out, game, tree])
+        if code:
+            return {"ok": False, "msg": "Badge textures: vicerpf mod pack failed, nothing changed: " + txt.strip()[-500:],
+                    "changed": False, "problems": problems}
+        for store in sorted(build):
+            built = os.path.join(out, *store.split("/"))
+            why = None if os.path.isfile(built) else "vicerpf didn't write it"
+            if not why:
+                code, txt = _vicerpf_run(exe, ["verify", built], timeout=600)
+                why = ("it didn't verify: " + txt.strip()[-300:]) if code else None
+            for x in build[store] if not why else []:  # each picture read back from the rebuilt store
+                back = os.path.join(STORETEX, "readback")
+                shutil.rmtree(back, ignore_errors=True)
+                code, txt = _vicerpf_run(exe, ["convert", os.path.join(built, x["texture"]), "-o", back]
+                                         + (["--names", names] if names else []), timeout=600)
+                if code or not any(f.lower() == x["texture"] + ".png" for _, _, fs in os.walk(back) for f in fs):
+                    why = "%s didn't read back from it" % x["texture"]
+                    break
+            if why:
+                problems.append({"store": store, "msg": "the rebuilt %s was left out: %s" % (store, why)})
+                del build[store]
+        if game_running():
+            return {"ok": False, "msg": "Badge textures: the game started during the rebuild, so nothing changed. Close it and "
+                                        "press Rebuild badges.", "changed": False, "problems": problems}
+        for store in sorted(build):  # into the loader's rpf folder: only over Orion's own store, which is kept aside first
+            target = os.path.join(rpf, *store.split("/"))
+            if os.path.exists(target) and store not in _storetex_mine(paths):
+                problems.append({"store": store, "msg": "something else wrote %s meanwhile, so Orion left it alone" % target})
+                continue
+            if os.path.exists(target):
+                _storetex_keep(target, store, paths)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.move(os.path.join(out, *store.split("/")), target)
+            st = os.stat(target)
+            owned[store] = {"rpf": rpf, "size": st.st_size, "mtime": int(st.st_mtime), "sig": _storetex_sig(build[store]),
+                            "packs": sorted({x["pack"] for x in build[store]}), "built": now_iso()}
+            rec["rpf"] = rpf
+            save_json(STORETEX_OWNED, rec)
+            done.append(store)
+        for d in (tree, out, os.path.join(STORETEX, "readback")):
+            shutil.rmtree(d, ignore_errors=True)
+    if (remove or done) and game_running():
+        remove = []
+    for store in remove:  # no switched-on pack has pictures for it: Orion's own copy goes (kept aside), anything else stays
+        target = os.path.join(rpf, *store.split("/"))
+        if store in _storetex_mine(paths):
+            _storetex_keep(target, store, paths)
+            _prune(rpf, [store.replace("/", os.sep)])
+            removed.append(store)
+        elif os.path.exists(target):
+            notes.append("%s isn't Orion's any more (something replaced it), so it was left there" % target)
+        owned.pop(store, None)
+        save_json(STORETEX_OWNED, rec)
+    if done or removed:
+        _history("badge textures: %s%s%s" % ("rebuilt " + ", ".join(done) if done else "", "; " if done and removed else "",
+                                              "removed " + ", ".join(removed) if removed else ""))
+    parts = []
+    if done:
+        n = sum(len(owned[s]["sig"]) for s in done)
+        parts.append("%d badge picture%s in %s. It takes effect next time the game starts." % (n, "" if n == 1 else "s", ", ".join(done)))
+    if removed:
+        parts.append("Took out Orion's rebuilt %s (no car pack that's on needs it; kept in mod-backups\\store-textures\\previous)." % ", ".join(removed))
+    for p in problems:
+        parts.append("Not applied: %s." % p["msg"])
+    parts += [n + "." for n in notes]
+    return {"ok": not problems, "msg": ("Badge textures: " + " ".join(parts)) if parts else "", "changed": bool(done or removed),
+            "problems": problems, "built": done, "removed": removed}
+
+
+# ---- the vicerpf_mods loader itself: updated from its GitHub release, checked against the release's SHA-256 (both the
+# .sha256 file and GitHub's own digest of the asset) and the safety scan; the old DLL is kept in mod-backups\vicerpf-loader.
 LOADER_REPO = "0x000NULL/vicerpf-modloader"
 LOADER_MAX = 8 * 1024 ** 2
 
@@ -2516,6 +3744,228 @@ def loader_revert():
     return {"ok": True, "msg": "vicerpf_mods %s is back. It takes effect next time the game starts." % ver}
 
 
+# ---- Vice City Studio (github.com/DVS-code/Vice-City-Studio) and other vicerpf-managed mods
+# VCS's Mod Manager runs its own vicerpf (`mod install`): packages in <mods>\vicerpf\packages\<name>, the installed set
+# in <mods>\vicerpf\mods.json ({"mods": [vicerpf-mod.json manifests, load order], "deployed": [...], "built_for", ...}),
+# and every installed mod merged into rebuilt archives in <mods>\rpf (a car means a rebuilt levels.rpf, ~76 GB). The
+# loader serves <its own folder>\rpf, and Vodka loads vicerpf_mods.dll from LARP_MODS_DIR first (a second file of that
+# name beside vodka.exe is skipped), so VCS's mods folder has to be the runner mods folder ({larp_mods}). One VCS mod
+# can't be switched alone without a rebuild: Orion switches the whole rebuilt set (moves rpf\ out and back) and lists
+# each VCS car in Custom cars so the one-pack-per-car check sees it.
+VCS_NAME = "Vice City Studio mods"
+VCS_MARK = "host open".encode("utf-16-le")   # only VCS's builds of vicerpf_mods.dll log this (VCS's RefreshLoader checks it too)
+VCS_CAR = re.compile(r"/vehicles_[a-z0-9_]+\.rpf/([a-z0-9_]+?)(?:_hi|_mid|_lo)?\.zft$", re.I)
+
+
+def vcs_mods(paths, folder=None):
+    """[{name, version, author, hosts, files}] in the installed set of a mods folder (default: the runner mods folder)."""
+    folder = folder or in_folder(paths, "larp_mods")
+    st = load_json(os.path.join(folder, "vicerpf", "mods.json"), None) if folder else None
+    out = []
+    for m in (st or {}).get("mods") or []:
+        if not isinstance(m, dict) or not m.get("name"):
+            continue
+        files = [str(f).replace("\\", "/") for f in m.get("files") or []]
+        hosts = sorted({mm.group(1).lower() for f in files for mm in [VCS_CAR.search(f)] if mm})
+        out.append({"name": str(m["name"]), "version": str(m.get("version") or ""), "author": str(m.get("author") or ""),
+                    "hosts": hosts, "files": len(files), "levels": any(f.lower().startswith("levels.rpf/") for f in files)})
+    return out
+
+
+def vcs_active(paths):
+    """Is the rebuilt set in the loader's rpf folder (switched on)?"""
+    rpf = in_folder(paths, "larp_mods", "rpf")
+    if not rpf or not os.path.isdir(rpf):
+        return False
+    mine = {_norm(p) for p in _storetex_mine(paths).values()}  # Orion's badge-texture stores aren't VCS's
+    return any(f.lower().endswith((".rpf", ".ttpf")) and _norm(os.path.join(d, f)) not in mine for d, _, fs in os.walk(rpf) for f in fs)
+
+
+def _vcs_hosts(paths):
+    """{GTA car: VCS mod name} for the VCS cars the game gets now."""
+    if not vcs_active(paths):
+        return {}
+    return {h: v["name"] for v in vcs_mods(paths) for h in v["hosts"]}
+
+
+def vcs_check(paths):
+    """Warnings about how VCS and the loader are set up on this PC ([] when fine)."""
+    out = []
+    dll = in_folder(paths, "larp_mods", LOADER_DLL)
+    for p in (dll, dll + OFF) if dll else ():
+        try:
+            if os.path.isfile(p) and VCS_MARK in open(p, "rb").read():
+                out.append("the vicerpf_mods.dll in the runner mods folder is Vice City Studio's build: it has no loose files, so "
+                           "Two-Car Garages and the full-detail car packs don't load. Press Update loader to put the upstream one back "
+                           "(it serves VCS's rebuilt archives too).")
+        except OSError:
+            pass
+    beside = in_folder(paths, "runner", "mods")
+    if beside and _norm(beside) != _norm(in_folder(paths, "larp_mods") or beside + "x"):
+        if os.path.isfile(os.path.join(beside, "vicerpf", "mods.json")) or os.path.isdir(os.path.join(beside, "rpf")):
+            out.append("Vice City Studio installed mods beside vodka.exe (%s), but the loader is loaded from %s, so the game never "
+                       "gets them. In VCS's Settings pick Custom and the folder %s, then install them again." % (
+                           beside, in_folder(paths, "larp_mods"), in_folder(paths, "larp_mods")))
+        if os.path.isfile(os.path.join(beside, LOADER_DLL)):
+            out.append("There's a second vicerpf_mods.dll beside vodka.exe; Vodka loads the one in %s and skips it." % in_folder(paths, "larp_mods"))
+    if vcs_active(paths) and any(v["levels"] for v in vcs_mods(paths)):
+        packs = [m["name"] for m in load_tracked()["mods"] if _car_kind(m) == "car-pack" and mod_state(m, paths) == "on"]
+        if packs:
+            out.append("Untested mix: VCS rebuilt levels.rpf, and Vodka's car packs (%s%s) replace levels.rpf reads by offset, which "
+                       "may not line up in the rebuilt copy. Full-detail packs (loose) don't have this problem." % (
+                           ", ".join(packs[:3]), " and %d more" % (len(packs) - 3) if len(packs) > 3 else ""))
+    return out
+
+
+def vcs_sync(data):
+    """Put the 'Vice City Studio mods' switch on the list once VCS (or vicerpf) has installed something here. Returns True
+    when tracked.json changed."""
+    paths = data["paths"]
+    if any((m.get("installer") or {}).get("kind") == "vcs-set" for m in data["mods"]):
+        return False
+    if not vcs_mods(paths) and not vcs_active(paths):
+        return False
+    data["mods"].append({
+        "name": VCS_NAME, "source": {}, "installed": {"type": "vcs_set"},
+        "how_to_update": "Vice City Studio's Mod Manager installs and uninstalls these (each change rebuilds the archives). "
+                         "This switch moves all of them out of the loader's rpf folder and back, at once.",
+        "toggle": {"store": "{mod_backups}\\installed\\vcs-rpf", "dest": "{larp_mods}\\rpf", "whole": True,
+                   "note": "All VCS mods at once (they're merged into the same rebuilt archives)."},
+        "installer": {"kind": "vcs-set", "when": now_iso()}})
+    return True
+
+
+def _vcs_rows(data, rows):
+    """Synthetic rows (Custom cars) and car details for each VCS mod that replaces a car."""
+    paths = data["paths"]
+    set_row = next((r for r in rows if r["name"] == VCS_NAME), None)
+    state = set_row["state"] if set_row else ("on" if vcs_active(paths) else "off")
+    titles = _host_titles(paths)
+    out_rows, cars = [], {}
+    for v in vcs_mods(paths):
+        for h in v["hosts"]:
+            n = "VCS: %s" % v["name"] + ("" if len(v["hosts"]) == 1 else " (%s)" % h)
+            out_rows.append({"name": n, "page": None, "installed": v["version"] or "?", "latest": None, "title": "", "url": "",
+                             "date": None, "notes": "", "status": "Vice City Studio", "cls": "watch",
+                             "note": "Switch it in Vice City Studio's Mod Manager (or every VCS mod with '%s')." % VCS_NAME,
+                             "how": "Made with Vice City Studio", "watch_only": False, "state": state,
+                             "group": "on" if state == "on" else "off", "can_toggle": False, "changed": None,
+                             "can_install": False, "can_uninstall": False, "car_pack": True, "car_kind": "vcs",
+                             "loader": False, "can_revert": False, "folder": None})
+            cars[n] = {"real": v["name"], "short": v["name"].split()[0] if v["name"].split() else v["name"], "host": h,
+                       "host_title": titles.get(h, h.capitalize()), "version": v["version"], "origin": "Vice City Studio",
+                       "staged": None, "renders": None, "dir": None, "source": "VCS mod", "about": v["author"] and "by " + v["author"],
+                       "kind": "vcs", "detail": "VCS (rebuilt archives)", "shares": [], "fixes": [], "open": 0}
+    return out_rows, cars
+
+
+DGTEX_PLUGIN = "vise-textures.asi"   # VISE's runtime texture swapper: reads {runner}\mods\textures\**\*.dgtex
+
+
+def _dgtex_target(path):
+    """(store, texture) a VISE .dgtex override names in its header, e.g. ("data/ttdb/props/ttdb_props_3_3.ttpf",
+    "3969bfefcccedd9f"), or None when it isn't one."""
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    m = re.search(rb"data[\\/]ttdb[\\/][A-Za-z0-9_\\/]+\.ttpf", head)
+    if head[:4] != b"DGTX" or len(head) < 24 or not m:
+        return None
+    return m.group(0).decode().replace("\\", "/").lower(), "%016x" % struct.unpack_from("<Q", head, 16)[0]
+
+
+def _dgtex_check(root, files, data):
+    """A runner package with .dgtex texture overrides: (why it can't go in, or None; notes). It can't go in when it
+    changes a texture another installed .dgtex mod changes, or a store Orion rebuilds for the car badges (the loader
+    serves Orion's rebuilt copy of that store, VISE patches the game's own: they'd fight over it)."""
+    mine = {f.lower(): f for f in files if f.lower().startswith("mods/textures/") and f.lower().endswith(".dgtex")}
+    if not mine:
+        return None, []
+    paths = data["paths"]
+    runner = in_folder(paths, "runner")
+    targets = {}
+    for low, f in mine.items():
+        t = _dgtex_target(os.path.join(root, *f.split("/")))
+        if not t:
+            return "%s isn't a texture file VISE can read (.dgtex)." % f, []
+        targets.setdefault(t, f)
+    # the same texture changed by a .dgtex already there (this mod's own files, on an update, don't count)
+    tex_dir = os.path.join(runner, "mods", "textures")
+    for dirpath, _, names in os.walk(tex_dir) if runner and os.path.isdir(tex_dir) else []:
+        for n in names:
+            p = os.path.join(dirpath, n)
+            rel = os.path.relpath(p, runner).replace(os.sep, "/").lower()
+            if not n.lower().endswith((".dgtex", ".dgtex" + OFF)) or rel.replace(OFF, "") in mine:
+                continue
+            try:
+                t = _dgtex_target(p)
+            except OSError:
+                continue
+            if t in targets:
+                return "It clashes with another texture mod: %s changes the same texture as %s, which is already in %s. Nothing was changed: switch that mod off first." % (targets[t].rsplit("/", 1)[-1], n, os.path.dirname(p)), []
+    # the badge stores
+    owned = (load_json(STORETEX_OWNED, None) or {}).get("stores") or {}
+    badge = {s: sorted({x["pack"] for x in items}) for s, items in _storetex_wanted(data).items()}
+    for s, rec in owned.items():
+        badge.setdefault(s, rec.get("packs") or ["an earlier badge rebuild"])
+    hit = sorted({s for s, _ in targets} & set(badge))
+    allowed = hit and set(hit) <= set(load_settings().get("dgtex_badge_ok") or [])
+    if hit and allowed:
+        badge_note = "Shares %s with your car badges (you chose to test it): if those signs or the badges look wrong in game, take those textures out of the mod." % (
+            " and ".join(s.rsplit("/", 1)[-1] for s in hit))
+    if hit and not allowed:
+        which = [f.rsplit("/", 1)[-1] for (s, _), f in sorted(targets.items()) if s in hit]
+        return "It clashes with your car badges: %d of its textures (%s) change %s, which Orion rebuilds for the badges of %s. VISE patches the game's own " \
+               "copy of a store while the vicerpf_mods loader serves Orion's rebuilt one, so they could fight over it. Nothing " \
+               "was changed (it can go in without those textures, or with the badge packs off)." % (
+                   len(which), ", ".join(which), " and ".join(s.rsplit("/", 1)[-1] for s in hit),
+                   ", ".join(sorted({p for s in hit for p in badge[s]}))), []
+    notes = ["%d texture override%s for VISE's %s (%s): nothing in the game's files changes." % (
+        len(targets), "" if len(targets) == 1 else "s", DGTEX_PLUGIN, ", ".join(sorted({s.rsplit("/", 1)[-1] for s, _ in targets})))]
+    if hit:
+        notes.append(badge_note)
+    if not os.path.isfile(os.path.join(runner, "plugins", DGTEX_PLUGIN)):
+        parked = os.path.isfile(os.path.join(runner, "plugins", ".disabled", DGTEX_PLUGIN))
+        notes.append("They only show once %s is on: it's %s. Move it into plugins to switch it on." % (
+            DGTEX_PLUGIN, "parked in plugins\\.disabled" if parked else "not in the runner's plugins folder (it comes with VISE 0.9.5+)"))
+    if not (os.path.isdir(os.path.join(runner, "data", "ttdb"))
+            or os.path.isdir(os.path.join(os.path.dirname(runner), "game", "data", "ttdb"))):
+        notes.append("%s looks for the game's data\\ttdb beside the runner and finds none here, so it stays in standby until "
+                     "there's a link to it (its own installer makes runner\\data\\ttdb a junction to the game's; Orion doesn't)." % DGTEX_PLUGIN)
+    return None, notes
+
+
+S21_PAGE = GTA6FR + "/en/s21s-carloader/"
+
+
+def _s21car_check(root, files, main, data):
+    """An add-on car for s21's CarLoader (<name>.dll switch + <name>\\s21car.json, maybe carloader\\<host>.ctex textures
+    for Czft's carloader.dll): (kind label, kind note, notes), or None when it isn't one."""
+    stem = os.path.splitext(main)[0].lower()
+    low = {f.lower() for f in files}
+    if stem + "/s21car.json" not in low:
+        return None
+    paths = data["paths"]
+    mods = in_folder(paths, "larp_mods")
+    have = lambda n: os.path.exists(os.path.join(mods, n)) or os.path.exists(os.path.join(mods, n + OFF))
+    notes = ["An add-on car: s21's CarLoader adds it as a new car (no car is replaced). Spawn it with a trainer (Menyoo); "
+             "it isn't in traffic or shops."]
+    if not have("s21carloader.dll"):
+        notes.append("It won't load: s21's CarLoader isn't in %s (s21carloader.dll and its s21carloader folder, with game= in "
+                     "s21carloader.ini set to your game folder). Get it from %s." % (mods, S21_PAGE))
+    ctex = sorted(f for f in files if f.lower().startswith("carloader/") and f.lower().endswith(".ctex"))
+    if ctex and not have("carloader.dll"):
+        notes.append("Its textures (%s) need Czft's carloader.dll in the mods folder, which isn't there." % ", ".join(ctex))
+    for f in ctex:
+        host = os.path.splitext(f.rsplit("/", 1)[-1])[0].lower()
+        packs = [m["name"] for m in data["mods"] if (m.get("car") or m.get("toggle")) and _car_kind(m) in ("car-pack", "car-stream")
+                 and _car_host(m, paths) == host and mod_state(m, paths) == "on"]
+        if packs:
+            notes.append("It borrows the %s's textures slot (%s), and %s replaces the %s: check both cars in game." % (
+                host, f, ", ".join(packs), host))
+    return ("Add-on car (s21's CarLoader)",
+            "An add-on car: sell it in game and save before switching it off, or that save loads to a black screen.", notes)
+
+
 def _plan(src, out, source, data):
     """Work out what an unpacked mod is and where its files go. Returns the plan, or ok False with why not."""
     paths = data["paths"]
@@ -2526,6 +3976,12 @@ def _plan(src, out, source, data):
     low = [f.lower() for f in files]
     base = {f.rsplit("/", 1)[-1] for f in low}
     mans = [f for f in files + skipped if f.lower().rsplit("/", 1)[-1] == "patches.txt"]
+    streams = [f for f in files + skipped if f.lower().rsplit("/", 1)[-1] == STREAM_MANIFEST]
+    if streams:  # a full-detail car pack: carstream.json + stream\ files for the vicerpf_mods loader
+        if len(streams) > 1 or mans:
+            return {"ok": False, "msg": "It has %s, so Orion can't tell which car pack it is." % (
+                "more than one carstream.json" if len(streams) > 1 else "both a carstream.json and a patches.txt")}
+        return _plan_car_stream(src, out, root, sorted(files + skipped), streams[0], source, data)
     if len(mans) == 1:  # a top-level patches.txt counts as a read-me in _list: a car pack needs it (and keeps its README)
         return _plan_car_pack(src, out, root, sorted(files + skipped), mans[0], source, data)
     for b, who in SPECIAL.items():
@@ -2540,7 +3996,7 @@ def _plan(src, out, source, data):
             if why:
                 return {"ok": False, "msg": why}
             vise_set = {}
-        links = any(re.search(r"(?i)-itemtype\s+['\"]?(junction|symboliclink|hardlink)|\bmklink\b", _read_text(os.path.join(root, *r.split("/"))) or "")
+        links = not left_notes and any(re.search(r"(?i)-itemtype\s+['\"]?(junction|symboliclink|hardlink)|\bmklink\b", _read_text(os.path.join(root, *r.split("/"))) or "")
                     for r in runs)   # (only scripts get here)
         # only a copy-the-files script (plus a vise.ini switch or two): its files go in here and the script is never run
         files = [f for f in files if f not in runs]
@@ -2761,13 +4217,25 @@ def install_apply(sid, name=None, force=False):
         if fresh.get("hold") and not force:
             return {"ok": False, "hold": fresh["hold"], "msg": "Not installed: " + fresh["hold"]}
         fp0, kept0 = read_patch_fingerprint(data["paths"])[0], dstorage_status(data["paths"])["older_kept"]
-        plan = dict(plan, **{k: fresh[k] for k in ("action", "target", "name", "notes", "files", "root", "prefix", "dest", "dest_key",
-                                                   "kind_label", "kind_note") if k in fresh})
+        plan = dict(plan, **{k: fresh[k] for k in ("action", "target", "name", "notes", "files", "root", "prefix", "dest", "dest_key", "kind_label", "kind_note")
+                             + ("car", "start_off", "store_textures") if k in fresh})
         paths = data["paths"]
         root = os.path.join(work, plan["root"])
         ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         main_key = plan["dest_key"] + "\\" + (plan.get("prefix", "") + plan["main"]).replace("/", "\\")
         installer = {"file": plan["file"], "kind": plan["kind"], "version": plan["version"], "when": now_iso()}
+        padded = []
+        if fresh.get("kind") == "car-stream" and fresh.get("zft_pad"):  # crash guard: whole 64 KB virtual blocks
+            pb = os.path.join(expand(ZFT_PAD_KEY, paths), "%s-%s" % (_slug(os.path.basename(fresh["dest"])), ts))
+            for f in fresh["zft_pad"]:
+                pr = zft_pad(os.path.join(root, *f.split("/")), pb)
+                if not pr["ok"]:
+                    return {"ok": False, "msg": "Nothing was installed: %s" % pr["msg"]}
+                if pr.get("padded"):
+                    padded.append(pr["msg"])
+            if padded:
+                _history("Crash guard: padded %d streamed model(s) of %s to whole 64 KB virtual blocks before installing "
+                         "(originals in %s): %s" % (len(padded), plan["file"], pb, " ".join(padded)))
         if plan["action"] == "update":
             r = _apply_update(data, plan, root, ts, main_key, installer)
         else:
@@ -2782,6 +4250,9 @@ def install_apply(sid, name=None, force=False):
                 r["msg"] += " Couldn't set vise.ini (%s): set it by hand." % short_err(e)
         if r["ok"] and read_patch_fingerprint(paths)[0] != fp0:
             r["msg"] += dstorage_sync(paths, why="installed " + str(r.get("name") or plan["name"]))
+        if r["ok"] and padded:
+            r["msg"] += " Crash guard: padded %d model file%s to whole 64 KB blocks (originals in mod-backups\\zft-pad)." % (
+                len(padded), "" if len(padded) == 1 else "s")
         if r["ok"] and "moved aside" not in r["msg"] and dstorage_status(paths)["older_kept"] != kept0:   # switching it on did it
             r["msg"] += " Vodka's file cache was moved aside because the read-patch mods changed, so the first load takes longer."
     if r["ok"]:
@@ -2814,12 +4285,28 @@ def _apply_new(data, plan, root, ts, main_key, installer, name):
         entry["extra_sources"] = extra
     if plan["kind_note"]:
         entry["toggle"]["note"] = plan["kind_note"]
+    if plan.get("car"):  # a full-detail car pack: what it is, for Custom cars and the one-pack-per-car check
+        entry["car"] = plan["car"]
+    tex = plan.get("store_textures") or []  # badge pictures: kept apart (not loose files), the rebuild reads them
+    tex_files = {e["file"] for e in tex}
+    files = [f for f in plan["files"] if f not in tex_files]
+    tdir = None
+    if tex:
+        tkey = STORETEX_KEY + "\\" + _slug(name)
+        if os.path.exists(expand(tkey, paths)):
+            tkey += "-" + ts
+        tdir = expand(tkey, paths)
+        entry["store_textures"] = {"dir": tkey, "list": [{k: e[k] for k in ("store", "texture", "sha1")} for e in tex]}
     before = json.loads(json.dumps(data))
     try:
-        _copy_in(root, plan["files"], store, plan.get("prefix", ""))
-        _save_ini_originals(name, root, plan["files"], plan.get("prefix", ""))
+        _copy_in(root, files, store, plan.get("prefix", ""))
+        if tex:
+            _storetex_copy(root, tex, tdir)
+        _save_ini_originals(name, root, files, plan.get("prefix", ""))
     except Exception as e:
         shutil.rmtree(store, ignore_errors=True)
+        if tdir:
+            shutil.rmtree(tdir, ignore_errors=True)
         return {"ok": False, "msg": "Nothing changed (%s)." % short_err(e)}
     i = next((k for k, m in enumerate(data["mods"]) if plan["action"] == "watch" and m["name"] == plan["target"]), None)
     if i is None:
@@ -2827,10 +4314,16 @@ def _apply_new(data, plan, root, ts, main_key, installer, name):
     else:
         data["mods"][i] = entry
     save_json(TRACKED, data)
+    if plan.get("start_off"):  # another pack has this car right now: it stays in mod-backups (off) until picked
+        _history("%s %s installed from %s (%d files, kept in %s), left off" % (name, plan["version"] or "", plan["file"], len(plan["files"]), store))
+        return {"ok": True, "name": name, "msg": "Installed %s%s, switched off: another car pack replaces the same car now. "
+                                                  "Pick it in Custom cars." % (name, " " + plan["version"] if plan["version"] else "")}
     r = mod_set(name, True)
     if not r["ok"]:
         save_json(TRACKED, before)
         shutil.rmtree(store, ignore_errors=True)
+        if tdir:
+            shutil.rmtree(tdir, ignore_errors=True)
         return {"ok": False, "msg": r["msg"]}
     _history("%s %s installed from %s (%d files, kept in %s)" % (name, plan["version"] or "", plan["file"], len(plan["files"]), store))
     return {"ok": True, "name": name, "msg": "Installed %s%s. It takes effect next time the game starts.%s" % (
@@ -2851,9 +4344,21 @@ def _apply_update(data, plan, root, ts, main_key, installer):
     old = "%s-old-%s-%s" % (store.rstrip("\\/"), _slug(had), ts)
     old = next(x for x in [old] + ["%s-%d" % (old, i) for i in range(2, 100)] if not os.path.exists(x))  # (two updates in a second)
     prefix, kept = plan.get("prefix", ""), []
+    tex = plan.get("store_textures") or []  # badge pictures: the old ones are kept beside the new, like the files
+    tex_files = {e["file"] for e in tex}
+    tkey = (m.get("store_textures") or {}).get("dir") or (STORETEX_KEY + "\\" + _slug(name))
+    tdir = expand(tkey, paths)
+    told = None
+    if (tex or m.get("store_textures")) and os.path.isdir(tdir):
+        told = "%s-old-%s-%s" % (tdir.rstrip("\\/"), _slug(had), ts)
+        told = next(x for x in [told] + ["%s-%d" % (told, i) for i in range(2, 100)] if not os.path.exists(x))
     try:
         os.replace(store, old)
-        _copy_in(root, plan["files"], store, prefix)
+        _copy_in(root, [f for f in plan["files"] if f not in tex_files], store, prefix)
+        if told:
+            os.replace(tdir, told)
+        if tex:
+            _storetex_copy(root, tex, tdir)
         if plan["file"].lower().endswith(LOOSE):  # a single file (a release's .asi alone): the mod's other files stay
             new = {_norm((prefix + f).replace("/", os.sep)) for f in plan["files"]}
             for r in _store_files(old):
@@ -2876,6 +4381,11 @@ def _apply_update(data, plan, root, ts, main_key, installer):
         if os.path.isdir(old):  # (only when the old files were moved aside: else store is still the old one)
             shutil.rmtree(store, ignore_errors=True)
             os.replace(old, store)
+        if told and os.path.isdir(told):  # (told is a new name: it exists only once the old pictures were moved aside)
+            shutil.rmtree(tdir, ignore_errors=True)
+            os.replace(told, tdir)
+        elif tex and not told:  # a pictures folder this update started
+            shutil.rmtree(tdir, ignore_errors=True)
         if was_on:
             mod_set(name, True)
         return {"ok": False, "msg": "Nothing changed (%s)." % short_err(e)}
@@ -2883,12 +4393,22 @@ def _apply_update(data, plan, root, ts, main_key, installer):
     if spec.get("type") in ("file_exists", None):
         spec.update({"type": "file_exists", "path": main_key, "version": plan["version"] or "?"})
     m["installer"] = installer
+    if plan.get("car"):
+        m["car"] = dict(m.get("car") or {}, **plan["car"])
+    if tex:
+        m["store_textures"] = {"dir": tkey, "list": [{k: e[k] for k in ("store", "texture", "sha1")} for e in tex]}
+    else:
+        m.pop("store_textures", None)
     save_json(TRACKED, data)
     if was_on:
         r = mod_set(name, True)
         if not r["ok"]:  # put the old version back as it was
             shutil.rmtree(store, ignore_errors=True)
             os.replace(old, store)
+            if tex:
+                shutil.rmtree(tdir, ignore_errors=True)
+            if told and os.path.isdir(told):
+                os.replace(told, tdir)
             save_json(TRACKED, before)
             mod_set(name, True)
             return {"ok": False, "msg": "Nothing changed: " + r["msg"]}
@@ -2929,8 +4449,145 @@ def mod_uninstall(name):
     return {"ok": True, "msg": "Uninstalled %s. Its files are kept in %s if you ever want it back." % (name, store)}
 
 
-# ---------------------------------------------------------------- downloads and installs that failed
-# state\failed.json: one row per mod (its error, when, how many tries), shown under Install a mod with Retry.
+def downloads_list(days=30):
+    """Mod-looking files in Downloads from the last month, newest first."""
+    done = {(m.get("installer") or {}).get("file", "").lower() for m in load_tracked()["mods"]}
+    out = []
+    try:
+        entries = list(os.scandir(downloads_dir()))
+    except OSError:
+        return out
+    for e in entries:
+        if not (e.is_file() and e.name.lower().endswith(ARCHIVES + LOOSE)):
+            continue
+        st = e.stat()
+        if time.time() - st.st_mtime > days * 86400 or st.st_size > 500 * 1024 ** 2:
+            continue
+        out.append({"name": e.name, "path": e.path, "size": st.st_size, "installed": e.name.lower() in done,
+                    "date": dt.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")})
+    return sorted(out, key=lambda x: x["date"], reverse=True)[:15]
+
+
+# ---------------------------------------------------------------- Real Car Names: the switched-on car packs' own names
+# Real Car Names (a VISE script) renames GTA cars to their real ones, but a car pack turns a GTA car into another real
+# car (the 22B on the sultan, which Real Car Names calls a Lexus IS). Its own-names file, scripts\.data\real_car_names.json
+# ({"overrides": {"GTA name": "Real name"}}), gets each switched-on pack's real car; the keys Orion wrote are listed in
+# "orion_keys", so the user's own keys are never touched. carnames_hosts.json (beside this file) says which override keys
+# reach only one GTA car's labels (made from Real Car Names 0.0.4's name table): "Buffalo" alone isn't one.
+RCN_HOSTS = os.path.join(HERE, "carnames_hosts.json")
+RCN_PENDING = os.path.join(STATE, "carnames-pending.json")
+RCN_BACKUP = os.path.join(STATE, "real_car_names-before-orion.json")
+RCN_MAKES = sorted(("Mercedes-AMG", "Mercedes-Benz", "Alfa Romeo", "Aston Martin", "Land Rover", "Rolls-Royce", "Acura", "Audi",
+                    "BMW", "Bugatti", "Buick", "Cadillac", "Chevrolet", "Chrysler", "Dodge", "Ferrari", "Fiat", "Ford", "GMC",
+                    "Honda", "Hyundai", "Infiniti", "Jaguar", "Jeep", "Kia", "Koenigsegg", "Lamborghini", "Lancia", "Lexus",
+                    "Lincoln", "Lotus", "Maserati", "Mazda", "McLaren", "Mercedes", "Mini", "Mitsubishi", "Nissan", "Pagani",
+                    "Peugeot", "Plymouth", "Pontiac", "Porsche", "Ram", "Renault", "Shelby", "Subaru", "Tesla", "Toyota",
+                    "Volkswagen", "Volvo"), key=len, reverse=True)
+
+
+def _rcn_file(paths):
+    return in_folder(paths, "runner", "scripts", ".data", "real_car_names.json")
+
+
+def _rcn_on(paths):
+    return os.path.isfile(in_folder(paths, "runner", "scripts", "real_car_names.luau"))
+
+
+def _rcn_norm(s):
+    return re.sub(r"\s+", " ", (s or "").strip().lower())
+
+
+def car_real_name(m, paths):
+    """(full name, name without the make) of the real car a pack makes, as Real Car Names writes them:
+    ("Dodge Charger SRT Hellcat (2015)", "Charger SRT Hellcat (2015)"). None when its title doesn't start with a make
+    (set "real_name" in the pack's "car" entry then)."""
+    own = m.get("car") or {}
+    title = own.get("real_name") or own.get("title")
+    t = m.get("toggle") or {}
+    for key in () if title else ("dest", "store"):   # a full-detail pack's carstream.json, wherever its files are now
+        top = expand(t[key], paths) if t.get(key) else ""
+        title = title or (top and (load_json(os.path.join(top, STREAM_MANIFEST), None) or {}).get("title"))
+    if not title:
+        return None
+    title = re.sub(r"\s*\(full detail\)|\s+from (Forza Horizon 6|an FH6 mod)$", "", title).strip()
+    y = re.match(r"^(.*?)\s+'(\d\d)((?:\s*\([^)]*\))*)$", title)   # Dodge Charger SRT Hellcat '15 -> ... (2015)
+    if y:
+        yy = int(y.group(2))
+        title = "%s (%d)%s" % (y.group(1), 1900 + yy if yy >= 30 else 2000 + yy, y.group(3))
+    make = next((k for k in RCN_MAKES if title.lower().startswith(k.lower() + " ")), None)
+    return (title, title[len(make):].strip()) if make else None
+
+
+def carnames_wanted(data):
+    """({override key: real name} for the switched-on car packs, [packs it couldn't name])."""
+    paths = data["paths"]
+    table = load_json(RCN_HOSTS, {})
+    hosts, gta = table.get("hosts") or {}, table.get("gta_names") or {}
+    out, missed = {}, []
+    for m in data["mods"]:
+        if _car_kind(m) not in ("car-pack", "car-stream") or mod_state(m, paths) != "on":
+            continue
+        host = _car_host(m, paths)
+        real, keys = car_real_name(m, paths), hosts.get(host)
+        if not real or not keys:
+            missed.append(m["name"])
+            continue
+        show = gta.get(host, "")
+        cased = lambda k: show[show.lower().find(k):show.lower().find(k) + len(k)] if k in show.lower() else k
+        out.update({cased(k): real[0] for k in keys.get("combined", [])})
+        out.update({cased(k): real[1] for k in keys.get("model", [])})
+    return out, missed
+
+
+def carnames_pending():
+    return os.path.exists(RCN_PENDING)
+
+
+def carnames_sync():
+    """Real Car Names' own-names file gets the switched-on car packs' names (only while the game is closed: else it's
+    marked pending and done when the game closes). -> {ok, msg, changed, pending}"""
+    with FILE_LOCK:
+        data = load_tracked()
+        paths = data["paths"]
+        if not _rcn_on(paths):
+            if os.path.exists(RCN_PENDING):
+                os.remove(RCN_PENDING)
+            return {"ok": True, "msg": "", "changed": False}
+        path = _rcn_file(paths)
+        cur = load_json(path, None)
+        if cur is None and os.path.exists(path) or cur is not None and not isinstance(cur, dict):
+            return {"ok": False, "msg": "Car names: %s isn't readable JSON, so Orion left it alone." % path, "changed": False}
+        cur = cur or {}
+        ov = cur.get("overrides") if isinstance(cur.get("overrides"), dict) else {}
+        had = set(cur.get("orion_keys") or [])
+        user = {k: v for k, v in ov.items() if k not in had}   # the user's own names: never touched
+        taken = {_rcn_norm(k) for k in user}
+        wanted, missed = carnames_wanted(data)
+        mine = {k: v for k, v in wanted.items() if _rcn_norm(k) not in taken}
+        new = dict(user, **mine)
+        if new == ov and sorted(mine) == sorted(had):
+            if os.path.exists(RCN_PENDING):
+                os.remove(RCN_PENDING)
+            return {"ok": True, "msg": "", "changed": False, "missed": missed}
+        if game_running():
+            save_json(RCN_PENDING, {"when": now_iso()})
+            return {"ok": True, "pending": True, "changed": False, "missed": missed,
+                    "msg": "Car names: the car packs' names go into Real Car Names when the game closes."}
+        if os.path.exists(path) and not os.path.exists(RCN_BACKUP):
+            shutil.copy2(path, RCN_BACKUP)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        save_json(path, dict(cur, overrides=new, orion_keys=sorted(mine),
+                             orion_note="Orion keeps the switched-on car packs' names here (the keys in orion_keys); "
+                                        "your own keys in overrides stay as you set them and win over Orion's."))
+        if os.path.exists(RCN_PENDING):
+            os.remove(RCN_PENDING)
+    _history("Real Car Names: car-pack names set (%d keys%s)" % (len(mine), "; no name for " + ", ".join(missed) if missed else ""))
+    return {"ok": True, "changed": True, "missed": missed,
+            "msg": "Car names: Real Car Names now shows your car packs' real names (%d key%s). It takes effect next time the game "
+                   "starts." % (len(mine), "" if len(mine) == 1 else "s")}
+
+
+# ---------------------------------------------------------------- failed downloads and installs (the Install panel's list)
 FAILED = os.path.join(STATE, "failed.json")
 FAILED_LOCK = threading.Lock()
 FAILED_SKIP = ("Close the game first", "Wait for the update check", "Already running.")   # not the mod's fault: try again
@@ -3771,10 +5428,6 @@ def _same_mod_name(x):
     return re.sub(r"[^a-z0-9]", "", x.lower())
 
 
-class _Off(Exception):
-    """A source turned off in Settings."""
-
-
 def _tracked_groups():
     """The source lists of tracked mods that are on more than one site."""
     try:
@@ -3829,6 +5482,10 @@ def _merge_twins(found):
         if not also:
             del found[keep]["also"]
     return merged
+
+
+class _Off(Exception):
+    """A source turned off in Settings."""
 
 
 def find_mods(progress=None):
@@ -4461,13 +6118,6 @@ details.more .tg::before{{content:"Show details"}} details.more[open] .tg::befor
 </style></head><body>{body}</body></html>"""
 
 
-def write_report(name, title, body):
-    path = os.path.join(REPORTS, name)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(PAGE.format(title=esc(title), body=body))
-    return path
-
-
 def note_html(text, cls="meta"):
     """A long note for the reports: the first sentence (or about 120 characters) shows, the rest folds under
     "Show details" (same rule as noteBlock in app\\index.html; the text itself is unchanged)."""
@@ -4488,6 +6138,13 @@ def note_html(text, cls="meta"):
         cut, mid = (cut if cut >= 60 else 120), True
     return ("<details class='more %s'><summary>%s%s<span class='tg'></span></summary><div class='rest'>%s</div></details>"
             % (cls, esc(t[:cut]), "<span class='ell'>…</span>" if mid else "", esc(t[cut:].strip())))
+
+
+def write_report(name, title, body):
+    path = os.path.join(REPORTS, name)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(PAGE.format(title=esc(title), body=body))
+    return path
 
 
 def cmd_updates(args):
@@ -4588,7 +6245,51 @@ def cmd_paths(args):
         print("\nNot set up yet: run  gta6tools.py paths detect  or open Orion and use Settings > Folders.")
 
 
-# ---------------------------------------------------------------- read-time patch mods, and loaders that switch each other off
+def cmd_badges(args):
+    if args[:1] == ["rebuild"]:
+        r = storetex_sync(print, force=True)
+        print(r["msg"] or "Badge textures: no car pack that's on has any, and Orion has no store in the loader's rpf folder.")
+        sys.exit(0 if r["ok"] else 1)
+    data = load_tracked()
+    view = storetex_view(data)
+    if not view:
+        print("No installed full-detail car pack has badge textures (store_textures).")
+    for n, b in sorted(view.items()):
+        print("  %-40s %d decal%s in %s  %s" % (n, b["count"], "" if b["count"] == 1 else "s", ", ".join(b["stores"]), b["state"] or "off"))
+    rec = load_json(STORETEX_OWNED, None) or {}
+    for s, o in sorted((rec.get("stores") or {}).items()):
+        print("Orion's rebuilt %s (%s): %s" % (s, ", ".join(o.get("packs") or []), o.get("built")))
+    print("A rebuild is %sneeded." % ("" if storetex_pending(data) else "not "))
+
+
+def cmd_cars_check(args):
+    r = car_files_check(fix="--fix" in args, progress=print)
+    for p in r.get("packs") or []:
+        print("  %-48s %-6s %4d files  %s" % (p["name"][:48], p.get("state") or "-", p["files"], "missing" if p.get("missing")
+                                              else "%d bad" % len(p["bad"]) if p["bad"] else "ok"))
+        for c in p["bad"]:
+            print("      %-5s %s: %s" % (c["level"], c.get("rel") or c["file"], c["why"]))
+    for f in r.get("fixed") or []:
+        print("  padded " + f)
+    print(r["msg"])
+    sys.exit(0 if r["ok"] else 1)
+
+
+def cmd_zft_check(args):
+    bad = 0
+    for a in args:
+        c = zft_layout_check(a)
+        bad += c["level"] != "ok"
+        print("%-5s %s  virt %s (stock %s)  phys %s (stock %s)%s" % (
+            c["level"], a, hex(c["virt"]) if c["virt"] is not None else "-", hex(c["stock_virt"]) if c["stock_virt"] is not None else "?",
+            hex(c["phys"]) if c["phys"] is not None else "-", hex(c["stock_phys"]) if c["stock_phys"] is not None else "?",
+            "  " + c["why"] if c["why"] else ""))
+    sys.exit(1 if bad else 0)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Read-time patch mods, the loaders that fight over the game, and the combined set
+# ---------------------------------------------------------------------------------------------------------------
 # Vodka keeps decoded dstorage reads in vodka\cache\dstorage keyed by a file's path, size and write time, not by the
 # bytes it read. Mods that change bytes at read time (Real Car Logos' carswap.dll, s21carloader.dll,
 # Czft's carloader.dll pictures) don't touch the game files, so a decode cached under one set of them is served under
@@ -4597,6 +6298,8 @@ READ_PATCH_DLLS = ("carswap.dll", "s21carloader.dll", "carloader.dll")
 READ_PATCH_SERVED = {"carswap.dll": (("carswap", ".carpatch"),), "s21carloader.dll": (("s21carloader\\cache", ".carpatch"),),
                      "carloader.dll": (("carloader", ""),)}
 DSTORAGE_LOG = os.path.join(STATE, "dstorage-rotations.log")
+COMBO_NAME = "Combined car patches"
+COMBO_STATE = os.path.join(STATE, "combined-car-patches.json")
 
 
 def _vodka_home(paths):
@@ -4655,8 +6358,6 @@ def dstorage_sync(paths=None, why=""):
     if not home or not os.path.isdir(home):
         return ""
     cache_dir = os.path.join(home, "cache")
-    if not os.path.isdir(cache_dir):   # no cache, so nothing in it can be stale
-        return ""
     cache, rec_path = os.path.join(cache_dir, "dstorage"), os.path.join(cache_dir, "dstorage-profile.json")
     fp, items = read_patch_fingerprint(paths)
     if fp is None:
@@ -4687,7 +6388,7 @@ def dstorage_sync(paths=None, why=""):
             " again and takes longer." % moved) if moved else ""
 
 
-# -- install guard: loaders that would switch another mod off
+# -- install guard: loaders that would switch the car packs off --------------------------------------------------
 def _hookscan():
     import hookscan
     return hookscan
@@ -4737,14 +6438,18 @@ def loader_guard(root, files, data, target=None, dest=None):
     on = _mods_on_scan(paths, skip=own)
     on_kinds = {r["file"]: {x["kind"] for x in r["findings"]} for r in on}
     notes, holds = [], []
+    streams = [m["name"] for m in data["mods"] if _car_kind(m) == "car-stream" and mod_state(m, paths) == "on"]
     loader_on = any("stream-loader" in k for k in on_kinds.values())
     for f, k in sorted(kinds.items()):
         n = f.rsplit("/", 1)[-1]
         if "stream-hook" in k and "stream-loader" not in k:
             if loader_on:
                 holds.append("%s hooks the game's streamed-file register, which the vicerpf_mods loader has to find untouched: "
-                             "with both in, the loader turns loose files off, so the mods it serves (Two-Car Garages, loose "
-                             "car models) stop working." % n)
+                             "with both in, the loader turns loose car files off, so %s show%s the stock car%s"
+                             "." % (
+                                 n, ", ".join(streams[:4]) + (" and %d more" % (len(streams) - 4) if len(streams) > 4 else "")
+                                 if streams else "your full-detail car packs and Two-Car Garages", "s" if len(streams) == 1 else "",
+                                 "" if len(streams) == 1 else "s"))
             else:
                 notes.append("%s hooks the game's streamed-file register: if the vicerpf_mods loader goes back in, one of "
                              "the two stops working." % n)
@@ -4752,10 +6457,201 @@ def loader_guard(root, files, data, target=None, dest=None):
             others = [x for x, ok in on_kinds.items() if "read-hook" in ok]
             if others:
                 holds.append("%s and %s both serve .carpatch patches by taking over the game's file reads; only the one "
-                             "loaded last works, so the other's patches stop. Switch one of them off." % (n, " and ".join(others)))
+                             "loaded last works, so the other's patches stop (the s21 CarLoader / Real Car Logos clash). "
+                             "Orion's %s set runs both mods' patches through one engine instead." % (n, " and ".join(others), COMBO_NAME.lower()))
+            if os.path.isfile(COMBO_STATE) and (load_json(COMBO_STATE, {}) or {}).get("active") and n.lower() != "carswap.dll":
+                holds.append("The %s set is on, and it needs carswap.dll to be the only read-patch engine." % COMBO_NAME.lower())
             notes.append("%s changes game bytes as they are read: Orion moves Vodka's file cache aside after installing it, "
                          "so the first load is slower." % n)
     return notes, (" ".join(holds) or None)
+
+
+# -- the combined car patches set (combined-patches\compose_run.py builds it; this puts it in and takes it out) --------
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(16 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _carpatch_snapshot(folder):
+    return {n: _sha256_file(os.path.join(folder, n)) for n in sorted(os.listdir(folder)) if n.lower().endswith(".carpatch")} \
+        if os.path.isdir(folder) else {}
+
+
+def combo_status(paths=None):
+    """On/off, and whether a game file the set was built on changed since (an in-place patch): then the loader would
+    leave some of its files unused and the add-on cars would be half there, so it must be rebuilt or turned off."""
+    st = load_json(COMBO_STATE, None) or {}
+    stale = []
+    if st.get("active"):
+        paths = paths if paths is not None else load_tracked()["paths"]
+        plan = load_json(os.path.join(st.get("staged", ""), "compose.json"), None) or {}
+        for rel, (size, mt) in (plan.get("game_files") or {}).items():
+            try:
+                s = os.stat(os.path.join(paths.get("game", ""), rel))
+                if s.st_size != size or s.st_mtime_ns != mt:
+                    stale.append(rel)
+            except OSError:
+                stale.append(rel)
+    msg = ("%s is ON (since %s, set %s)." % (COMBO_NAME, st.get("when"), st.get("staged")) if st.get("active") else "%s is off." % COMBO_NAME)
+    if stale:
+        msg += (" WARNING: %s changed since the set was built, so the add-on cars are only half there: don't spawn them. "
+                "Rebuild the set (combined-patches\\compose_run.py) or turn it off." % ", ".join(stale))
+    return {"ok": not stale, "active": bool(st.get("active")), "stale": stale, "state": st, "msg": msg}
+
+
+def combo_check(staged, data=None):
+    """Can the staged combined set go in as it is? {"ok", "msg", "problems", "plan"} - changes nothing."""
+    data = data or load_tracked()
+    paths = data["paths"]
+    probs = []
+    plan = load_json(os.path.join(staged, "compose.json"), None)
+    ver = load_json(os.path.join(staged, "verify.json"), None)
+    if not plan or not ver:
+        return {"ok": False, "msg": "No combined set in %s (compose.json and verify.json)." % staged, "problems": []}
+    if not (plan.get("verify") or {}).get("pass") or not ver.get("pass"):
+        probs.append("its offline check failed (see verify.json): it isn't installable")
+    mods = in_folder(paths, "larp_mods")
+    cs = os.path.join(mods, "carswap")
+    if (load_json(COMBO_STATE, None) or {}).get("active"):
+        probs.append("a combined set is already on: turn it off first")
+    if not os.path.isfile(os.path.join(mods, "carswap.dll")):
+        probs.append("Real Car Logos' carswap.dll isn't on (the set runs through it)")
+    for other in ("s21carloader.dll", "carloader.dll"):
+        if os.path.isfile(os.path.join(mods, other)):
+            probs.append("%s is on: it takes over the same reads, so switch it off first" % other)
+    for a in plan["adds"]:
+        p = os.path.join(staged, a["file"])
+        if not os.path.isfile(p) or _sha256_file(p) != a["sha256"]:
+            probs.append("%s isn't the file the check passed" % a["file"])
+        if os.path.exists(os.path.join(cs, a["file"])):
+            probs.append("carswap already has a %s" % a["file"])
+    now = _carpatch_snapshot(cs)
+    if now != plan.get("base_snapshot"):
+        changed = sorted(set(now) ^ set(plan.get("base_snapshot") or {}) | {n for n in now if (plan.get("base_snapshot") or {}).get(n) not in (None, now[n])})
+        probs.append("Real Car Logos' patches changed since the set was built (%s): build it again" % ", ".join(changed[:4]))
+    game = paths.get("game", "")
+    for rel, (size, mt) in (plan.get("game_files") or {}).items():
+        p = os.path.join(game, rel)
+        try:
+            st = os.stat(p)
+        except OSError:
+            probs.append("game file %s is gone" % rel)
+            continue
+        if st.st_size != size or st.st_mtime_ns != mt:
+            probs.append("game file %s changed since the set was built (an in-place patch?): build it again" % rel)
+    ok = not probs
+    return {"ok": ok, "problems": probs, "plan": plan,
+            "msg": ("Ready: %d files go into carswap, %d of Real Car Logos' move to mod-backups." % (len(plan["adds"]), len(plan["replaces"]))
+                    if ok else "Can't put the combined set in: " + "; ".join(probs) + ".")}
+
+
+def combo_apply(staged):
+    """Put the staged combined set in: the Logos patches it replaces move to mod-backups (kept byte-exact), its files go
+    into carswap, Vodka's cache is moved aside. Exactly undone by combo_revert()."""
+    if game_running():
+        return {"ok": False, "msg": "Close the game first."}
+    with FILE_LOCK:
+        data = load_tracked()
+        paths = data["paths"]
+        chk = combo_check(staged, data)
+        if not chk["ok"]:
+            return chk
+        plan = chk["plan"]
+        cs = in_folder(paths, "larp_mods", "carswap")
+        ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        store = os.path.join(expand("{mod_backups}", paths), "combined-car-patches", ts)
+        os.makedirs(os.path.join(store, "originals"))
+        before = _carpatch_snapshot(cs)
+        save_json(os.path.join(store, "before.json"), before)
+        done = []
+        try:
+            for r in plan["replaces"]:
+                a, b = os.path.join(cs, r["file"]), os.path.join(store, "originals", r["file"])
+                if before.get(r["file"]) != r["sha256"]:
+                    raise RuntimeError("%s isn't the file the set was built on" % r["file"])
+                os.replace(a, b)
+                done.append(("move", a, b))
+            for x in plan["adds"]:
+                b = os.path.join(cs, x["file"])
+                shutil.copy2(os.path.join(staged, x["file"]), b)
+                done.append(("copy", None, b))
+                if _sha256_file(b) != x["sha256"]:
+                    raise RuntimeError("the copy of %s doesn't match" % x["file"])
+        except Exception as e:
+            for kind, a, b in reversed(done):
+                try:
+                    os.remove(b) if kind == "copy" else os.replace(b, a)
+                except OSError:
+                    pass
+            back = _carpatch_snapshot(cs) == before
+            return {"ok": False, "msg": "Nothing changed (%s)%s." % (short_err(e), "" if back else "; carswap isn't as it was: reinstall Real Car Logos")}
+        st = {"active": True, "when": now_iso(), "staged": staged, "store": store, "cars": (plan.get("verify") or {}).get("cars"),
+              "adds": plan["adds"], "replaces": plan["replaces"]}
+        save_json(COMBO_STATE, st)
+        save_json(os.path.join(store, "state.json"), st)
+        _history("%s on: %d files into carswap, %d Real Car Logos patches kept in %s" % (COMBO_NAME, len(plan["adds"]), len(plan["replaces"]), store))
+        extra = dstorage_sync(paths, why=COMBO_NAME + " on")
+    return {"ok": True, "msg": "%s is on: %s ride on Real Car Logos' engine. It takes effect next time the game starts.%s" % (
+        COMBO_NAME, ", ".join(st["cars"] or []) or "the add-on cars", extra)}
+
+
+def combo_revert():
+    """Take the combined set out: carswap goes back to exactly the files (and bytes) it had before."""
+    if game_running():
+        return {"ok": False, "msg": "Close the game first."}
+    with FILE_LOCK:
+        st = load_json(COMBO_STATE, None) or {}
+        if not st.get("active"):
+            return {"ok": True, "msg": "%s is already off." % COMBO_NAME}
+        paths = load_tracked()["paths"]
+        cs = in_folder(paths, "larp_mods", "carswap")
+        store = st["store"]
+        before = load_json(os.path.join(store, "before.json"), None)
+        if before is None:
+            return {"ok": False, "msg": "Nothing changed: the record of carswap before the set (%s) is missing." % store}
+        for x in st["adds"]:
+            p = os.path.join(cs, x["file"])
+            if not os.path.isfile(p) or _sha256_file(p) != x["sha256"]:
+                return {"ok": False, "msg": "Nothing changed: carswap\\%s isn't the set's file any more." % x["file"]}
+        for r in st["replaces"]:
+            p = os.path.join(store, "originals", r["file"])
+            if not os.path.isfile(p) or _sha256_file(p) != r["sha256"]:
+                return {"ok": False, "msg": "Nothing changed: the kept original %s is missing or changed." % r["file"]}
+            if os.path.exists(os.path.join(cs, r["file"])):
+                return {"ok": False, "msg": "Nothing changed: carswap has a new %s (Real Car Logos reinstalled?): move it out first." % r["file"]}
+        os.makedirs(os.path.join(store, "removed"), exist_ok=True)
+        for x in st["adds"]:  # moved out, not deleted
+            os.replace(os.path.join(cs, x["file"]), os.path.join(store, "removed", x["file"]))
+        for r in st["replaces"]:
+            os.replace(os.path.join(store, "originals", r["file"]), os.path.join(cs, r["file"]))
+        after = _carpatch_snapshot(cs)
+        exact = after == before
+        st.update({"active": False, "reverted": now_iso(), "exact": exact})
+        save_json(COMBO_STATE, st)
+        save_json(os.path.join(store, "state.json"), st)
+        _history("%s off: carswap %s (%s)" % (COMBO_NAME, "back exactly as before" if exact else "NOT as before", store))
+        extra = dstorage_sync(paths, why=COMBO_NAME + " off")
+    if not exact:
+        return {"ok": False, "msg": "%s is out, but carswap doesn't match its record from before (%s): reinstall Real Car Logos." % (COMBO_NAME, store)}
+    return {"ok": True, "msg": "%s is off: Real Car Logos' own patches are back, byte for byte. Sell the add-on cars and save "
+                               "before this next time, or a save that has one loads to a black screen.%s" % (COMBO_NAME, extra)}
+
+
+def cmd_combo(args):
+    sub = args[0] if args else "status"
+    if sub == "check":
+        r = combo_check(args[1])
+    elif sub == "on":
+        r = combo_apply(args[1])
+    elif sub == "off":
+        r = combo_revert()
+    else:
+        r = combo_status()
+    print(r["msg"])
+    sys.exit(0 if r["ok"] else 1)
 
 
 def cmd_dstorage(args):
@@ -4767,9 +6663,10 @@ def cmd_dstorage(args):
 
 def main():
     cmds = {"paths": cmd_paths, "updates": cmd_updates, "newmods": cmd_newmods, "runners": cmd_runners, "achievements": cmd_achievements,
+            "badges": cmd_badges, "cars-check": cmd_cars_check, "zft-check": cmd_zft_check,
             "watch": lambda a: print(watch_add(a[0] if a else "", a[1] if len(a) > 1 else "")["msg"]),
             "unwatch": lambda a: print(watch_remove(" ".join(a))["msg"]),
-            "vise-fix": lambda a: print(vise_fix()["msg"]), "dstorage": cmd_dstorage}
+            "vise-fix": lambda a: print(vise_fix()["msg"]), "combo": cmd_combo, "dstorage": cmd_dstorage}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__)
         return

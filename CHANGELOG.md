@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Custom cars: a section in My mods for car packs, sorted by the GTA car each one replaces, with the real car, its picture
+  (hover to enlarge) and its version. When several packs replace one car, pick which one is on, or the game's own.
+- Full-detail car packs (`carstream.json` + `stream\`), served by the vicerpf_mods loader. One pack per car, and no two mods
+  with the same streamed file. The installer pads models that break the game's 64 KB rule (they can crash the game), and
+  Check car files looks at every installed pack.
+- Badge textures of car packs: Orion rebuilds the game's texture stores with the badges of the packs that are on, in the
+  loader's own folder. Needs vicerpf.exe; the game's files aren't changed.
+- Real Car Names shows the names of the car packs that are on. Your own names stay as you set them.
+- Vice City Studio: its cars show in Custom cars, one switch for all its mods, and warnings about its loader and folders.
+- Kerosene's spawner shows the pictures of the car packs that are on (Refresh / Undo Kerosene previews.cmd).
+- Combined car patches: Real Car Logos and s21 add-on cars through one engine (`combined-patches/`, advanced).
+- All car mods OFF / ON: everything car-related out and back, checked file by file. A preset can include it.
+- Real Miami Signage and Welcome to Miami change the same signs, so only one can be on.
+- The safety check can also use the VirusTotal / MalwareBazaar keys of the Security Companion app, when it's installed.
+- DualSense for mods ON / OFF, and shortcuts for the most used commands.
 - Several launchers side by side: a switch at the top of My mods shows Vodka, Tequila or Darner, each with its own list,
   on/off switches and presets. The runner in Settings > Folders stays the main one: mods are installed and updated there.
   The others are found by themselves (or set in Settings > Folders). Switching a mod on in one that doesn't have it copies

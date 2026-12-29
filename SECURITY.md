@@ -35,6 +35,11 @@ Only install mods from authors you trust.
 
 ## Other things Orion touches
 
+- **Security Companion's keys.** If that app is installed and you gave Orion no VirusTotal / MalwareBazaar key of its own, the
+  safety check uses the ones in `%LOCALAPPDATA%\SecurityCompanion\config.json`, for the same hash lookups only.
+- **Texture stores.** The badge rebuild runs `vicerpf.exe` that you put in the `tools` folder, and writes new stores in the
+  runner's mods folder. All car mods OFF / ON is the only thing that writes to a game file: it puts light points already
+  written into `levels.rpf` back to the game's own bytes, or in again, and checks them.
 - **Your settings.** Tokens and keys are stored in `state\settings.json`, encrypted with Windows DPAPI for your
   Windows account. They're never sent back to the window, never logged, and the GitHub token is only sent to
   `api.github.com`.

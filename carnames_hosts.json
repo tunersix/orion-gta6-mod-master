@@ -1,0 +1,2440 @@
+{
+"_about": "Generated from Real Car Names 0.0.4 (installed real_car_names.luau NAMES + upstream labels_extra.csv, vehicles_full.tsv). Per GTA car: the override keys that reach only that car's labels. Real Car Names is by mkslzk (github.com/mkslzk/gta6-real-car-names), MIT License, Copyright (c) 2026 mkslzk: see THIRD_PARTY_NOTICES.md.",
+"gta_names": {
+"216cstreamer": "Streamer 216-C",
+"airbus": "Whiffler Airport Bus",
+"airgator": "Airgator Airboat 09",
+"airtug": "HVY Airtug",
+"akane": "Declasse Akane",
+"aleutian": "Vapid Aleutian",
+"allander": "Karin Allander",
+"alvinov1": "Principe Alvino V1",
+"ambulance": "Declasse Ambulance",
+"ambulance2": "Interstate Ambulance",
+"animus": "Obey Animus",
+"apc": "Hauners APC",
+"aphid": "Bravado Aphid",
+"arcturus": "'93 Dundreary Arcturus",
+"asterope2": "Karin Asterope GZ",
+"astron": "Pfister Astron",
+"azure": "Seashark Azure",
+"baller2": "Gallivanter Baller",
+"baller8": "Gallivanter Baller ST-D",
+"bandito": "'77 BF Bandito",
+"banshee": "Bravado Banshee",
+"benson": "'97 Interstate Benson",
+"bfinjection4": "'73 Injection",
+"biff": "Cartright Biff",
+"bison": "Bravado Bison",
+"bison1800": "Bravado Bison 1800",
+"bison3800": "Bravado Bison 3800",
+"bison900": "'95 Bravado Bison 900",
+"blast": "Mer-Can Blast",
+"blazer4": "Nagasaki Street Blazer",
+"blista2": "'85 Dinka Blista",
+"bobcatxl": "'84 Declasse Bobcat XL",
+"bogan": "Bravado Bogan",
+"bombora": "Bombora S23 CCS",
+"boxville": "Brute Boxville",
+"brigade": "Hauners Brigade",
+"buccaneer": "'65 Albany Buccaneer",
+"buffalo": "'07 Bravado Buffalo",
+"buffalo6": "'19 Bravado Buffalo",
+"bulldozer": "HVY Bulldozer",
+"burrito": "'98 Declasse Burrito",
+"bus2": "Whiffler Bus",
+"buzzard": "Bottcher Buzzard",
+"caddy": "Maibatsu Caddy",
+"caddy2": "'82 Maibatsu Caddy",
+"calder": "Calder CB69",
+"caracara4x4": "Vapid Caracara 4x4",
+"carbonizzare": "Grotti Carbonizzare",
+"carbonrs": "Nagasaki Carbon RS",
+"cargobob": "Hauners Cargobob",
+"cavalcade3": "Albany Cavalcade XL",
+"chavosxs": "Dinka Chavos XS",
+"cheetah2": "'95 Grotti Cheetah",
+"chino": "'65 Dundreary Chino",
+"clarion": "Clarion",
+"cliffhanger": "'72 Western Cliffhanger",
+"coach": "Whiffler Dashound",
+"comet7": "Pfister Comet S2",
+"cometretro": "'88 Pfister Comet",
+"contender": "Karin Contender",
+"coquette": "Invetero Coquette",
+"coquette2": "'64 Invetero Coquette",
+"coquette4": "Invetero Coquette D10",
+"crake": "Decker Crake",
+"crawler": "'82 Canis Crawler",
+"cretacean": "Rugger Cretacean",
+"cypher": "Ubermacht Cypher",
+"declasse500": "'55 Declasse Bobcat 500",
+"devanity": "'59 Albany Devanity",
+"deviant": "'72 Schyster Deviant",
+"digger": "B3000 Excavator",
+"dinghy": "Dingus Como",
+"dodo": "Mammoth Dodo",
+"dominator": "Vapid Dominator",
+"dominator7": "Vapid Dominator ASP",
+"dominator9": "Vapid Dominator GT",
+"dominatorbuggy": "'67 Dominator Buggy",
+"dominatorclassic": "'65 Vapid Dominator",
+"dorado": "Bravado Dorado",
+"double": "Dinka Double-T",
+"drafter": "Obey 8F Drafter",
+"dubsta": "Benefactor Dubsta",
+"dump": "Dump",
+"duster": "Bottcher Duster",
+"eboost": "Shift-E FAN-E",
+"elegy": "'90 Annis Elegy",
+"emerus": "Progen Emerus",
+"emperor": "'85 Albany Emperor",
+"enduro": "'72 Dinka Enduro",
+"esskey": "Principe Esskey",
+"fcr": "Ubermacht FCR 1000",
+"feroci": "'98 Karin Feroci",
+"firetruk2": "MTL Pumper",
+"flatdeck": "Hulls Flatdeck",
+"forklift": "Lifta",
+"fr36": "Fathom FR36",
+"freight": "Freight Train",
+"furia": "Piccia Furia",
+"furrowtc2350": "Furrow TC 2350",
+"futo": "'85 Karin Futo",
+"ganado": "'70 Vapid Ganado",
+"gauntlet4": "Bravado Gauntlet Hellfire",
+"gauntlet5": "'69 Bravado Gauntlet Custom",
+"golfcarthotrod": "'32 Vapid Golfer",
+"granger": "Declasse Granger",
+"granger3600lx": "Declasse Granger 3600LX",
+"gresleyxt": "Bravado Gresley XT",
+"greta": "BF Greta",
+"grouse": "'92 Willard Grouse",
+"growler": "Pfister Growler",
+"guardiantx2": "Vapid Guardian TX2",
+"hauler": "Cartright Hauler",
+"hellion": "'95 Annis Hellion",
+"hemming": "Rugger Hemming",
+"hermes": "'50 Albany Hermes",
+"hustler": "'32 Vapid Hustler",
+"impaler5": "'95 Declasse Impaler SZ",
+"impaler6": "'80 Declasse Impaler",
+"infernus2": "'96 Pegassi Infernus",
+"intruder": "Karin Intruder",
+"iota": "Maibatsu Iota",
+"italirsx": "Grotti Itali RSX",
+"journey": "'78 Osprey Journey",
+"jubilee": "Buckingham Jubilee",
+"jugular": "Ocelot Jugular",
+"kamacho": "Canis Kamacho",
+"kayak": "Crest Kayak",
+"landstalker2": "Dundreary Landstalker XL",
+"lasso": "'90 Willard Lasso",
+"lazer": "Hauners P-996 LAZER",
+"lectro": "Principe Lectro",
+"lowline": "Vapid Lowline",
+"lurepredator": "L35P",
+"mallard": "Lapwing Mallard",
+"mambagt": "'64 Declasse Mamba GT",
+"mammatus": "Lapwing Mammatus",
+"manana": "'77 Albany Manana",
+"manchez": "Maibatsu Manchez",
+"marquis": "Calder Marquis",
+"marshall": "Vapid Marshall",
+"maverick": "Buckingham Maverick",
+"mb210": "JoBuilt MB2-10",
+"meritlx": "'20 Declasse Impaler",
+"mesa": "Canis Mesa",
+"minivan": "Bravado Sojourn",
+"mobilityscooter": "Boomazoom",
+"montagne": "Vapid Montagne",
+"montagnepu": "Vapid Montagne Pickup",
+"montagnexl": "Vapid Montagne XL",
+"moocher": "'83 Willard Moocher",
+"mule": "Maibatsu Mule",
+"neon": "Pfister Neon",
+"nepa": "Dingus Nepa",
+"nightblade2": "Western Nightblade",
+"nimbe": "Nagasaki Nimbe",
+"nimbus": "Lapwing Nimbus",
+"outlaw": "Mer-Can Outlaw",
+"packer": "MTL Packer",
+"paragon": "Ascot Paragon",
+"parkland": "'71 Declasse Parkland",
+"patriot3": "'92 Mammoth Patriot",
+"penumbra": "Maibatsu Penumbra",
+"penumbraff": "'97 Maibatsu Penumbra FF",
+"phantom3": "'81 JoBuilt Phantom Custom",
+"phoenix": "'77 Imponte Phoenix",
+"picador": "'72 Declasse Picador",
+"pmp700": "Schyster PMP 700",
+"polmav": "Buckingham Police Maverick",
+"primo": "Albany Primo",
+"ragno": "Taci Ragno",
+"raiden": "Coil Raiden",
+"rancher": "'86 Declasse Rancher",
+"rebel": "'84 Karin Rebel",
+"reblagts": "Ubermacht Rebla GTS",
+"reclaimer": "Vapid Reclaimer",
+"reclaimerclassic": "'70 Vapid Reclaimer",
+"rentalbus": "Brute Rental Bus",
+"rhino": "Hauners Rhino Tank",
+"rhode": "Rugger Rhode",
+"riata": "Vapid Riata",
+"riataclassic": "'70 Vapid Riata",
+"riot": "Brute Police Riot",
+"ripley": "Brute Ripley",
+"rubble": "JoBuilt Rubble",
+"ruiner": "'82 Imponte Ruiner",
+"rumpo": "Vapid Rumpo",
+"sanchez": "Maibatsu Sanchez",
+"sandking_4dr": "Vapid Sandking XL",
+"sandkingxt": "Vapid Sandking XT",
+"schafter3": "Benefactor Schafter V12",
+"schafters": "Benefactor Schafter S",
+"schutzen": "Benefactor Schutzen",
+"seaenchantress": "Sea Enchantress",
+"seashark": "Hydroblast",
+"seasparrow": "Nagasaki Sea Sparrow",
+"sedna": "Seashark Sedna",
+"sentinelclassic2": "'85 Ubermacht Sentinel",
+"sfb1000": "Nagasaki SFB 1000",
+"shamal": "Buckingham Shamal",
+"shasa": "Calder Shasa",
+"shifter": "Vapid Shifter",
+"shuttle": "Vapid Shuttle",
+"slamvan": "'56 Vapid Slamvan",
+"sovereign107": "Western Sovereign 107",
+"speeder700gt": "Speeder 700 GT",
+"speedo": "Vapid Speedo",
+"spritz": "Benefactor Spritz",
+"squalo": "Shitzu Squalo",
+"stallion": "'68 Classique Stallion",
+"stanier": "'98 Vapid Stanier",
+"stanier55": "'55 Vapid Stanier",
+"stanierg2": "Vapid Stanier G2",
+"stockade": "'99 Interstate Stockade",
+"sugoi": "Dinka Sugoi",
+"sultan": "Emperor Sultan",
+"sungrazer": "'61 Sirius Sungrazer",
+"supervolito": "SuperVolito",
+"swamp": "Bravado Swamp Blaster",
+"swift": "Buckingham Swift",
+"taco": "Brute Taco Van",
+"tailgater2": "Obey Tailgater S",
+"tao": "Nagasaki Tao",
+"telehandler": "TH42 Telehandler",
+"tempesta": "Pegassi Tempesta",
+"thrax": "Truffade Thrax",
+"tiptruck": "Declasse D7700",
+"torlan": "Calder Torlan",
+"toros": "Pegassi Toros",
+"towtruck": "'80 Interstate Yankee",
+"tractor2": "'99 Jack Sheepe Fieldmaster",
+"transgressor": "'67 Transgressor",
+"tribike": "Endurex Aerobike",
+"trotter": "'95 Willard Trotter",
+"tulip": "'72 Declasse Tulip",
+"tulip2": "'78 Declasse Tulip M-100",
+"valkyrie": "Buckingham Valkyrie",
+"vamos": "'74 Declasse Vamos",
+"vectre": "Emperor Vectre",
+"verus": "Dinka Verus",
+"vigero3": "Declasse Vigero ZX Convertible",
+"vitello": "Pegassi Vitello",
+"vivanite": "Karin Vivanite",
+"volatus": "Buckingham Volatus",
+"vstr": "Albany V-STR",
+"walton": "'81 Declasse Walton",
+"wastelander": "HVY Wastelander",
+"willard": "Transient",
+"windsor2": "Buckingham Windsor Drop",
+"woodland": "'85 Schyster Woodland",
+"wymankitcar": "Reynolds Kit Car",
+"xls": "Benefactor XLS",
+"yakuruna": "Calder Yakuruna",
+"yosemite": "'67 Declasse Yosemite",
+"yosemite1500": "Declasse Yosemite 1500",
+"youga2": "'74 Bravado Youga",
+"yougaxl": "'79 Bravado Youga XL",
+"zion2": "Ubermacht APOC",
+"zombieb": "Western Zombie Bobber",
+"zorrusso": "Granforma Zorrusso"
+},
+"hosts": {
+"216cstreamer": {
+"combined": [
+"lapwing streamer 216-c"
+],
+"model": []
+},
+"airbus": {
+"combined": [
+"whiffler airport bus",
+"whiffler Ã´nibus do aeroporto"
+],
+"model": [
+"airport bus",
+"Ã´nibus do aeroporto"
+]
+},
+"airgator": {
+"combined": [
+"airgator aerobarco 09",
+"airgator airboat 09"
+],
+"model": [
+"aerobarco 09",
+"airboat 09"
+]
+},
+"airtug": {
+"combined": [
+"hvy airtug"
+],
+"model": [
+"airtug"
+]
+},
+"akane": {
+"combined": [
+"declasse akane"
+],
+"model": [
+"akane"
+]
+},
+"aleutian": {
+"combined": [
+"vapid aleutian"
+],
+"model": [
+"aleutian"
+]
+},
+"allander": {
+"combined": [
+"karin allander"
+],
+"model": [
+"allander"
+]
+},
+"alvinov1": {
+"combined": [
+"principe alvino v1"
+],
+"model": [
+"alvino v1"
+]
+},
+"ambulance": {
+"combined": [
+"declasse ambulance",
+"declasse ambulÃ¢ncia"
+],
+"model": []
+},
+"ambulance2": {
+"combined": [
+"interstate ambulance",
+"interstate ambulÃ¢ncia"
+],
+"model": [
+"ambulance",
+"ambulÃ¢ncia"
+]
+},
+"animus": {
+"combined": [
+"obey animus"
+],
+"model": [
+"animus"
+]
+},
+"apc": {
+"combined": [
+"hauners apc"
+],
+"model": [
+"apc"
+]
+},
+"aphid": {
+"combined": [
+"bravado aphid"
+],
+"model": []
+},
+"arcturus": {
+"combined": [
+"'93 dundreary arcturus",
+"dundreary arcturus (1993)"
+],
+"model": [
+"arcturus",
+"arcturus (1993)"
+]
+},
+"asterope2": {
+"combined": [
+"karin asterope gz"
+],
+"model": [
+"asterope gz"
+]
+},
+"astron": {
+"combined": [
+"pfister astron"
+],
+"model": [
+"astron"
+]
+},
+"azure": {
+"combined": [
+"seashark azure"
+],
+"model": [
+"azure"
+]
+},
+"baller2": {
+"combined": [
+"gallivanter baller"
+],
+"model": [
+"baller"
+]
+},
+"baller8": {
+"combined": [
+"gallivanter baller st-d"
+],
+"model": [
+"baller st-d"
+]
+},
+"bandito": {
+"combined": [
+"'77 bf bandito"
+],
+"model": [
+"bandito"
+]
+},
+"banshee": {
+"combined": [
+"bravado banshee"
+],
+"model": [
+"banshee"
+]
+},
+"benson": {
+"combined": [
+"'97 interstate benson",
+"interstate benson (1997)"
+],
+"model": [
+"benson",
+"benson (1997)"
+]
+},
+"bfinjection4": {
+"combined": [
+"'73 injection",
+"bf injection (1973)"
+],
+"model": [
+"injection",
+"injection (1973)"
+]
+},
+"biff": {
+"combined": [
+"cartright biff"
+],
+"model": [
+"biff"
+]
+},
+"bison": {
+"combined": [
+"bravado bison"
+],
+"model": []
+},
+"bison1800": {
+"combined": [
+"bravado bison 1800"
+],
+"model": [
+"bison 1800"
+]
+},
+"bison3800": {
+"combined": [
+"bravado bison 3800"
+],
+"model": [
+"bison 3800"
+]
+},
+"bison900": {
+"combined": [
+"'95 bravado bison 900",
+"bravado bison 900 (1995)"
+],
+"model": [
+"bison 900",
+"bison 900 (1995)"
+]
+},
+"blast": {
+"combined": [
+"mer-can blast"
+],
+"model": [
+"blast"
+]
+},
+"blazer4": {
+"combined": [
+"nagasaki street blazer"
+],
+"model": [
+"street blazer"
+]
+},
+"blista2": {
+"combined": [
+"'85 dinka blista",
+"dinka blista (1985)"
+],
+"model": [
+"blista",
+"blista (1985)"
+]
+},
+"bobcatxl": {
+"combined": [
+"'84 declasse bobcat xl",
+"declasse bobcat xl (1984)"
+],
+"model": [
+"bobcat xl",
+"bobcat xl (1984)"
+]
+},
+"bogan": {
+"combined": [
+"bravado bogan"
+],
+"model": [
+"bogan"
+]
+},
+"bombora": {
+"combined": [
+"bombora s23 ccs"
+],
+"model": [
+"s23 ccs"
+]
+},
+"boxville": {
+"combined": [
+"brute boxville"
+],
+"model": [
+"boxville"
+]
+},
+"brigade": {
+"combined": [
+"hauners brigade"
+],
+"model": [
+"brigade"
+]
+},
+"buccaneer": {
+"combined": [
+"'65 albany buccaneer",
+"albany buccaneer (1965)"
+],
+"model": [
+"buccaneer",
+"buccaneer (1965)"
+]
+},
+"buffalo": {
+"combined": [
+"'07 bravado buffalo",
+"bravado buffalo (2007)"
+],
+"model": [
+"buffalo (2007)"
+]
+},
+"buffalo6": {
+"combined": [
+"'19 bravado buffalo",
+"bravado buffalo (2019)"
+],
+"model": [
+"buffalo (2019)"
+]
+},
+"bulldozer": {
+"combined": [
+"hvy bulldozer",
+"hvy trator de esteira"
+],
+"model": [
+"bulldozer",
+"trator de esteira"
+]
+},
+"burrito": {
+"combined": [
+"'98 declasse burrito",
+"declasse burrito (1998)"
+],
+"model": [
+"burrito",
+"burrito (1998)"
+]
+},
+"bus2": {
+"combined": [
+"whiffler bus",
+"whiffler Ã´nibus"
+],
+"model": [
+"bus",
+"Ã´nibus"
+]
+},
+"buzzard": {
+"combined": [
+"bottcher buzzard"
+],
+"model": [
+"buzzard"
+]
+},
+"caddy": {
+"combined": [
+"maibatsu caddy",
+"maibatsu carrinho de golfe"
+],
+"model": [
+"carrinho de golfe"
+]
+},
+"caddy2": {
+"combined": [
+"'82 maibatsu caddy",
+"maibatsu carrinho de golfe (1982)"
+],
+"model": [
+"carrinho de golfe (1982)"
+]
+},
+"calder": {
+"combined": [
+"calder cb69"
+],
+"model": [
+"cb69"
+]
+},
+"caracara4x4": {
+"combined": [
+"vapid caracara 4x4"
+],
+"model": [
+"caracara 4x4"
+]
+},
+"carbonizzare": {
+"combined": [
+"grotti carbonizzare"
+],
+"model": [
+"carbonizzare"
+]
+},
+"carbonrs": {
+"combined": [
+"nagasaki carbon rs"
+],
+"model": [
+"carbon rs"
+]
+},
+"cargobob": {
+"combined": [
+"hauners cargobob"
+],
+"model": [
+"cargobob"
+]
+},
+"cavalcade3": {
+"combined": [
+"albany cavalcade xl"
+],
+"model": [
+"cavalcade xl"
+]
+},
+"chavosxs": {
+"combined": [
+"dinka chavos xs"
+],
+"model": [
+"chavos xs"
+]
+},
+"cheetah2": {
+"combined": [
+"'95 grotti cheetah",
+"grotti cheetah (1995)"
+],
+"model": [
+"cheetah",
+"cheetah (1995)"
+]
+},
+"chino": {
+"combined": [
+"'65 dundreary chino",
+"dundreary chino (1965)"
+],
+"model": [
+"chino",
+"chino (1965)"
+]
+},
+"clarion": {
+"combined": [],
+"model": [
+"clarion"
+]
+},
+"cliffhanger": {
+"combined": [
+"'72 western cliffhanger",
+"western cliffhanger (1972)"
+],
+"model": [
+"cliffhanger",
+"cliffhanger (1972)"
+]
+},
+"coach": {
+"combined": [
+"whiffler dashound"
+],
+"model": [
+"dashound"
+]
+},
+"comet7": {
+"combined": [
+"pfister comet s2"
+],
+"model": [
+"comet s2"
+]
+},
+"cometretro": {
+"combined": [
+"'88 pfister comet",
+"pfister comet (1988)"
+],
+"model": [
+"comet",
+"comet (1988)"
+]
+},
+"contender": {
+"combined": [
+"karin contender"
+],
+"model": [
+"contender"
+]
+},
+"coquette": {
+"combined": [
+"invetero coquette"
+],
+"model": []
+},
+"coquette2": {
+"combined": [
+"'64 invetero coquette",
+"invetero coquette (1964)"
+],
+"model": [
+"coquette (1964)"
+]
+},
+"coquette4": {
+"combined": [
+"invetero coquette d10"
+],
+"model": [
+"coquette d10"
+]
+},
+"crake": {
+"combined": [
+"decker crake"
+],
+"model": [
+"crake"
+]
+},
+"crawler": {
+"combined": [],
+"model": [
+"crawler"
+]
+},
+"cretacean": {
+"combined": [
+"rugger cretacean"
+],
+"model": [
+"cretacean"
+]
+},
+"cypher": {
+"combined": [
+"ubermacht cypher"
+],
+"model": [
+"cypher"
+]
+},
+"declasse500": {
+"combined": [
+"'55 declasse bobcat 500",
+"declasse bobcat 500 (1955)"
+],
+"model": [
+"bobcat 500",
+"bobcat 500 (1955)"
+]
+},
+"devanity": {
+"combined": [
+"'59 albany devanity",
+"albany devanity (1959)"
+],
+"model": [
+"devanity",
+"devanity (1959)"
+]
+},
+"deviant": {
+"combined": [
+"'72 schyster deviant",
+"schyster deviant (1972)"
+],
+"model": [
+"deviant",
+"deviant (1972)"
+]
+},
+"digger": {
+"combined": [],
+"model": [
+"b3000 excavator"
+]
+},
+"dinghy": {
+"combined": [
+"dingus como"
+],
+"model": [
+"como"
+]
+},
+"dodo": {
+"combined": [
+"mammoth dodo"
+],
+"model": [
+"dodo"
+]
+},
+"dominator": {
+"combined": [
+"vapid dominator"
+],
+"model": []
+},
+"dominator7": {
+"combined": [
+"vapid dominator asp"
+],
+"model": [
+"dominator asp"
+]
+},
+"dominator9": {
+"combined": [
+"vapid dominator gt"
+],
+"model": [
+"dominator gt"
+]
+},
+"dominatorbuggy": {
+"combined": [
+"'67 dominator buggy",
+"vapid dominator buggy (1967)"
+],
+"model": [
+"dominator buggy",
+"dominator buggy (1967)"
+]
+},
+"dominatorclassic": {
+"combined": [
+"'65 vapid dominator",
+"vapid dominator (1965)"
+],
+"model": [
+"dominator (1965)"
+]
+},
+"dorado": {
+"combined": [
+"bravado dorado"
+],
+"model": [
+"dorado"
+]
+},
+"double": {
+"combined": [
+"dinka double-t"
+],
+"model": [
+"double-t"
+]
+},
+"drafter": {
+"combined": [
+"obey 8f drafter"
+],
+"model": [
+"8f drafter"
+]
+},
+"dubsta": {
+"combined": [
+"benefactor dubsta"
+],
+"model": [
+"dubsta"
+]
+},
+"dump": {
+"combined": [],
+"model": [
+"caminhao basculante",
+"dump"
+]
+},
+"duster": {
+"combined": [
+"bottcher duster"
+],
+"model": [
+"duster"
+]
+},
+"eboost": {
+"combined": [
+"shift-e fan-e"
+],
+"model": [
+"fan-e"
+]
+},
+"elegy": {
+"combined": [
+"'90 annis elegy",
+"annis elegy (1990)"
+],
+"model": [
+"elegy",
+"elegy (1990)"
+]
+},
+"emerus": {
+"combined": [
+"progen emerus"
+],
+"model": [
+"emerus"
+]
+},
+"emperor": {
+"combined": [
+"'85 albany emperor",
+"albany emperor (1985)"
+],
+"model": [
+"emperor (1985)"
+]
+},
+"enduro": {
+"combined": [
+"'72 dinka enduro",
+"dinka enduro (1972)"
+],
+"model": [
+"enduro",
+"enduro (1972)"
+]
+},
+"esskey": {
+"combined": [
+"principe esskey"
+],
+"model": [
+"esskey"
+]
+},
+"fcr": {
+"combined": [
+"ubermacht fcr 1000"
+],
+"model": [
+"fcr 1000"
+]
+},
+"feroci": {
+"combined": [
+"'98 karin feroci",
+"karin feroci (1998)"
+],
+"model": [
+"feroci",
+"feroci (1998)"
+]
+},
+"firetruk2": {
+"combined": [
+"mtl pumper"
+],
+"model": [
+"pumper"
+]
+},
+"flatdeck": {
+"combined": [
+"hulls barco plataforma",
+"hulls flatdeck"
+],
+"model": [
+"barco plataforma",
+"flatdeck"
+]
+},
+"forklift": {
+"combined": [],
+"model": [
+"lifta"
+]
+},
+"fr36": {
+"combined": [
+"fathom fr36"
+],
+"model": [
+"fr36"
+]
+},
+"freight": {
+"combined": [],
+"model": [
+"freight train",
+"trem de carga"
+]
+},
+"furia": {
+"combined": [
+"piccia furia"
+],
+"model": [
+"furia"
+]
+},
+"furrowtc2350": {
+"combined": [
+"stanley furrow tc 2350"
+],
+"model": []
+},
+"futo": {
+"combined": [
+"'85 karin futo"
+],
+"model": [
+"futo"
+]
+},
+"ganado": {
+"combined": [
+"'70 vapid ganado",
+"vapid ganado (1970)"
+],
+"model": [
+"ganado",
+"ganado (1970)"
+]
+},
+"gauntlet4": {
+"combined": [
+"bravado gauntlet hellfire"
+],
+"model": [
+"gauntlet hellfire"
+]
+},
+"gauntlet5": {
+"combined": [
+"'69 bravado gauntlet custom",
+"bravado gauntlet personalizado (1969)"
+],
+"model": [
+"gauntlet custom",
+"gauntlet personalizado (1969)"
+]
+},
+"golfcarthotrod": {
+"combined": [
+"'32 vapid golfer",
+"vapid golfer (1932)"
+],
+"model": []
+},
+"granger": {
+"combined": [
+"declasse granger"
+],
+"model": [
+"granger"
+]
+},
+"granger3600lx": {
+"combined": [
+"declasse granger 3600lx"
+],
+"model": [
+"granger 3600lx"
+]
+},
+"gresleyxt": {
+"combined": [
+"bravado gresley xt"
+],
+"model": [
+"gresley xt"
+]
+},
+"greta": {
+"combined": [
+"bf greta"
+],
+"model": [
+"greta"
+]
+},
+"grouse": {
+"combined": [
+"'92 willard grouse",
+"willard grouse (1992)"
+],
+"model": [
+"grouse",
+"grouse (1992)"
+]
+},
+"growler": {
+"combined": [
+"pfister growler"
+],
+"model": [
+"growler"
+]
+},
+"guardiantx2": {
+"combined": [
+"vapid guardian tx2"
+],
+"model": [
+"guardian tx2"
+]
+},
+"hauler": {
+"combined": [
+"cartright hauler"
+],
+"model": [
+"hauler"
+]
+},
+"hellion": {
+"combined": [
+"'95 annis hellion"
+],
+"model": [
+"hellion"
+]
+},
+"hemming": {
+"combined": [
+"rugger hemming"
+],
+"model": [
+"hemming"
+]
+},
+"hermes": {
+"combined": [
+"'50 albany hermes",
+"albany hermes (1950)"
+],
+"model": [
+"hermes",
+"hermes (1950)"
+]
+},
+"hustler": {
+"combined": [
+"'32 vapid hustler",
+"vapid hustler (1932)"
+],
+"model": [
+"hustler",
+"hustler (1932)"
+]
+},
+"impaler5": {
+"combined": [
+"'95 declasse impaler sz",
+"declasse impaler sz (1995)"
+],
+"model": [
+"impaler sz",
+"impaler sz (1995)"
+]
+},
+"impaler6": {
+"combined": [
+"'80 declasse impaler",
+"declasse impaler (1980)"
+],
+"model": [
+"impaler (1980)"
+]
+},
+"infernus2": {
+"combined": [
+"'96 pegassi infernus",
+"pegassi infernus (1996)"
+],
+"model": [
+"infernus",
+"infernus (1996)"
+]
+},
+"intruder": {
+"combined": [
+"karin intruder"
+],
+"model": [
+"intruder"
+]
+},
+"iota": {
+"combined": [
+"maibatsu iota"
+],
+"model": [
+"iota"
+]
+},
+"italirsx": {
+"combined": [
+"grotti itali rsx"
+],
+"model": [
+"itali rsx"
+]
+},
+"journey": {
+"combined": [
+"'78 osprey journey",
+"osprey journey (1978)"
+],
+"model": [
+"journey",
+"journey (1978)"
+]
+},
+"jubilee": {
+"combined": [
+"buckingham jubilee"
+],
+"model": [
+"jubilee"
+]
+},
+"jugular": {
+"combined": [
+"ocelot jugular"
+],
+"model": [
+"jugular"
+]
+},
+"kamacho": {
+"combined": [
+"canis kamacho"
+],
+"model": [
+"kamacho"
+]
+},
+"kayak": {
+"combined": [],
+"model": [
+"caiaque",
+"kayak"
+]
+},
+"landstalker2": {
+"combined": [
+"dundreary landstalker xl"
+],
+"model": [
+"landstalker xl"
+]
+},
+"lasso": {
+"combined": [
+"'90 willard lasso",
+"willard lasso (1990)"
+],
+"model": [
+"lasso",
+"lasso (1990)"
+]
+},
+"lazer": {
+"combined": [
+"hauners p-996 lazer"
+],
+"model": [
+"p-996 lazer"
+]
+},
+"lectro": {
+"combined": [
+"principe lectro"
+],
+"model": [
+"lectro"
+]
+},
+"lowline": {
+"combined": [
+"vapid lowline"
+],
+"model": [
+"lowline"
+]
+},
+"lurepredator": {
+"combined": [
+"lure predator l35p"
+],
+"model": []
+},
+"mallard": {
+"combined": [
+"lapwing mallard"
+],
+"model": [
+"mallard"
+]
+},
+"mambagt": {
+"combined": [
+"'64 declasse mamba gt",
+"declasse mamba gt (1964)"
+],
+"model": [
+"mamba gt",
+"mamba gt (1964)"
+]
+},
+"mammatus": {
+"combined": [
+"lapwing mammatus"
+],
+"model": [
+"mammatus"
+]
+},
+"manana": {
+"combined": [
+"'77 albany manana",
+"albany maÃ±ana (1977)"
+],
+"model": [
+"manana",
+"maÃ±ana (1977)"
+]
+},
+"manchez": {
+"combined": [
+"maibatsu manchez"
+],
+"model": [
+"manchez"
+]
+},
+"marquis": {
+"combined": [
+"calder marquis"
+],
+"model": [
+"marquis"
+]
+},
+"marshall": {
+"combined": [
+"vapid marshall"
+],
+"model": [
+"marshall"
+]
+},
+"maverick": {
+"combined": [
+"buckingham maverick"
+],
+"model": [
+"maverick"
+]
+},
+"mb210": {
+"combined": [
+"jobuilt mb2-10"
+],
+"model": [
+"mb2-10"
+]
+},
+"meritlx": {
+"combined": [
+"'20 declasse impaler",
+"declasse impaler (2020)"
+],
+"model": [
+"impaler (2020)"
+]
+},
+"mesa": {
+"combined": [
+"canis mesa"
+],
+"model": [
+"mesa"
+]
+},
+"minivan": {
+"combined": [
+"bravado sojourn"
+],
+"model": [
+"sojourn"
+]
+},
+"mobilityscooter": {
+"combined": [
+"maibatsu boomazoom"
+],
+"model": []
+},
+"montagne": {
+"combined": [
+"vapid montagne"
+],
+"model": [
+"montagne"
+]
+},
+"montagnepu": {
+"combined": [
+"vapid montagne pickup",
+"vapid picape montagne"
+],
+"model": [
+"montagne pickup",
+"picape montagne"
+]
+},
+"montagnexl": {
+"combined": [
+"vapid montagne xl"
+],
+"model": [
+"montagne xl"
+]
+},
+"moocher": {
+"combined": [
+"'83 willard moocher",
+"willard moocher (1983)"
+],
+"model": [
+"moocher",
+"moocher (1983)"
+]
+},
+"mule": {
+"combined": [
+"maibatsu mule"
+],
+"model": []
+},
+"neon": {
+"combined": [
+"pfister neon"
+],
+"model": [
+"neon"
+]
+},
+"nepa": {
+"combined": [
+"dingus nepa"
+],
+"model": [
+"nepa"
+]
+},
+"nightblade2": {
+"combined": [
+"western nightblade"
+],
+"model": [
+"nightblade"
+]
+},
+"nimbe": {
+"combined": [
+"nagasaki nimbe"
+],
+"model": [
+"nimbe"
+]
+},
+"nimbus": {
+"combined": [
+"lapwing nimbus"
+],
+"model": [
+"nimbus"
+]
+},
+"outlaw": {
+"combined": [
+"mer-can outlaw"
+],
+"model": [
+"outlaw"
+]
+},
+"packer": {
+"combined": [
+"mtl packer"
+],
+"model": [
+"packer"
+]
+},
+"paragon": {
+"combined": [
+"ascot paragon"
+],
+"model": [
+"paragon"
+]
+},
+"parkland": {
+"combined": [
+"'71 declasse parkland",
+"declasse parkland (1971)"
+],
+"model": [
+"parkland",
+"parkland (1971)"
+]
+},
+"patriot3": {
+"combined": [
+"'92 mammoth patriot",
+"mammoth patriot (1992)"
+],
+"model": [
+"patriot",
+"patriot (1992)"
+]
+},
+"penumbra": {
+"combined": [
+"maibatsu penumbra"
+],
+"model": [
+"penumbra"
+]
+},
+"penumbraff": {
+"combined": [
+"'97 maibatsu penumbra ff",
+"maibatsu penumbra ff (1997)"
+],
+"model": [
+"penumbra ff",
+"penumbra ff (1997)"
+]
+},
+"phantom3": {
+"combined": [
+"'81 jobuilt phantom custom",
+"jobuilt phantom personalizado (1981)"
+],
+"model": [
+"phantom custom",
+"phantom personalizado (1981)"
+]
+},
+"phoenix": {
+"combined": [
+"'77 imponte phoenix",
+"imponte phoenix (1977)"
+],
+"model": [
+"phoenix",
+"phoenix (1977)"
+]
+},
+"picador": {
+"combined": [
+"'72 declasse picador",
+"declasse picador (1972)"
+],
+"model": [
+"picador",
+"picador (1972)"
+]
+},
+"pmp700": {
+"combined": [
+"schyster pmp 700"
+],
+"model": [
+"pmp 700"
+]
+},
+"polmav": {
+"combined": [
+"buckingham maverick policial",
+"buckingham police maverick"
+],
+"model": [
+"maverick policial",
+"police maverick"
+]
+},
+"primo": {
+"combined": [
+"albany primo"
+],
+"model": [
+"primo"
+]
+},
+"ragno": {
+"combined": [
+"taci ragno"
+],
+"model": [
+"ragno"
+]
+},
+"raiden": {
+"combined": [
+"coil raiden"
+],
+"model": [
+"raiden"
+]
+},
+"rancher": {
+"combined": [
+"'86 declasse rancher",
+"declasse rancher (1986)"
+],
+"model": [
+"rancher",
+"rancher (1986)"
+]
+},
+"rebel": {
+"combined": [
+"'84 karin rebel",
+"karin rebel (1984)"
+],
+"model": [
+"rebel",
+"rebel (1984)"
+]
+},
+"reblagts": {
+"combined": [
+"ubermacht rebla gts"
+],
+"model": [
+"rebla gts"
+]
+},
+"reclaimer": {
+"combined": [
+"vapid reclaimer"
+],
+"model": []
+},
+"reclaimerclassic": {
+"combined": [
+"'70 vapid reclaimer",
+"vapid reclaimer (1970)"
+],
+"model": [
+"reclaimer (1970)"
+]
+},
+"rentalbus": {
+"combined": [],
+"model": [
+"brute rental bus",
+"Ã´nibus fretado"
+]
+},
+"rhino": {
+"combined": [
+"hauners rhino tank",
+"hauners tanque rhino"
+],
+"model": [
+"rhino tank",
+"tanque rhino"
+]
+},
+"rhode": {
+"combined": [
+"rugger rhode"
+],
+"model": [
+"rhode"
+]
+},
+"riata": {
+"combined": [
+"vapid riata"
+],
+"model": []
+},
+"riataclassic": {
+"combined": [
+"'70 vapid riata",
+"vapid riata (1970)"
+],
+"model": [
+"riata (1970)"
+]
+},
+"riot": {
+"combined": [
+"brute police riot",
+"brute riot policial"
+],
+"model": [
+"police riot",
+"riot policial"
+]
+},
+"ripley": {
+"combined": [
+"brute ripley"
+],
+"model": [
+"ripley"
+]
+},
+"rubble": {
+"combined": [
+"jobuilt rubble"
+],
+"model": [
+"rubble"
+]
+},
+"ruiner": {
+"combined": [
+"'82 imponte ruiner",
+"imponte ruiner (1982)"
+],
+"model": [
+"ruiner",
+"ruiner (1982)"
+]
+},
+"rumpo": {
+"combined": [
+"vapid rumpo"
+],
+"model": [
+"rumpo"
+]
+},
+"sanchez": {
+"combined": [
+"maibatsu sanchez"
+],
+"model": [
+"sanchez"
+]
+},
+"sandking_4dr": {
+"combined": [
+"vapid sandking xl"
+],
+"model": [
+"sandking xl"
+]
+},
+"sandkingxt": {
+"combined": [
+"vapid sandking xt"
+],
+"model": [
+"sandking xt"
+]
+},
+"schafter3": {
+"combined": [
+"benefactor schafter v12"
+],
+"model": [
+"schafter v12"
+]
+},
+"schafters": {
+"combined": [
+"benefactor schafter s"
+],
+"model": [
+"schafter s"
+]
+},
+"schutzen": {
+"combined": [
+"benefactor schutzen"
+],
+"model": [
+"schutzen"
+]
+},
+"seaenchantress": {
+"combined": [
+"hulls sea enchantress"
+],
+"model": []
+},
+"seashark": {
+"combined": [
+"seashark hydroblast"
+],
+"model": []
+},
+"seasparrow": {
+"combined": [
+"nagasaki sea sparrow"
+],
+"model": [
+"sea sparrow"
+]
+},
+"sedna": {
+"combined": [
+"seashark sedna"
+],
+"model": [
+"sedna"
+]
+},
+"sentinelclassic2": {
+"combined": [
+"'85 ubermacht sentinel",
+"ubermacht sentinel (1985)"
+],
+"model": [
+"sentinel",
+"sentinel (1985)"
+]
+},
+"sfb1000": {
+"combined": [
+"nagasaki sfb 1000"
+],
+"model": [
+"sfb 1000"
+]
+},
+"shamal": {
+"combined": [
+"buckingham shamal"
+],
+"model": [
+"shamal"
+]
+},
+"shasa": {
+"combined": [
+"calder shasa"
+],
+"model": [
+"shasa"
+]
+},
+"shifter": {
+"combined": [
+"vapid shifter"
+],
+"model": [
+"shifter"
+]
+},
+"shuttle": {
+"combined": [
+"vapid shuttle"
+],
+"model": [
+"shuttle"
+]
+},
+"slamvan": {
+"combined": [
+"'56 vapid slamvan",
+"vapid slamvan (1956)"
+],
+"model": [
+"slamvan",
+"slamvan (1956)"
+]
+},
+"sovereign107": {
+"combined": [
+"western sovereign 107"
+],
+"model": [
+"sovereign 107"
+]
+},
+"speeder700gt": {
+"combined": [
+"speeder 700 gt"
+],
+"model": [
+"700 gt"
+]
+},
+"speedo": {
+"combined": [
+"vapid speedo"
+],
+"model": [
+"speedo"
+]
+},
+"spritz": {
+"combined": [
+"benefactor spritz"
+],
+"model": [
+"spritz"
+]
+},
+"squalo": {
+"combined": [
+"shitzu squalo"
+],
+"model": [
+"squalo"
+]
+},
+"stallion": {
+"combined": [
+"'68 classique stallion",
+"classique stallion (1968)"
+],
+"model": [
+"stallion",
+"stallion (1968)"
+]
+},
+"stanier": {
+"combined": [
+"'98 vapid stanier",
+"vapid stanier (1998)"
+],
+"model": [
+"stanier (1998)"
+]
+},
+"stanier55": {
+"combined": [
+"'55 vapid stanier",
+"vapid stanier (1955)"
+],
+"model": [
+"stanier (1955)"
+]
+},
+"stanierg2": {
+"combined": [
+"vapid stanier g2"
+],
+"model": [
+"stanier g2"
+]
+},
+"stockade": {
+"combined": [
+"'99 interstate stockade",
+"interstate stockade (1999)"
+],
+"model": [
+"stockade",
+"stockade (1999)"
+]
+},
+"sugoi": {
+"combined": [
+"dinka sugoi"
+],
+"model": [
+"sugoi"
+]
+},
+"sultan": {
+"combined": [
+"emperor sultan"
+],
+"model": [
+"sultan"
+]
+},
+"sungrazer": {
+"combined": [
+"'61 sirius sungrazer",
+"sirius sungrazer (1961)"
+],
+"model": [
+"sungrazer",
+"sungrazer (1961)"
+]
+},
+"supervolito": {
+"combined": [
+"buckingham supervolito"
+],
+"model": []
+},
+"swamp": {
+"combined": [
+"bravado swamp blaster"
+],
+"model": [
+"swamp blaster"
+]
+},
+"swift": {
+"combined": [
+"buckingham swift"
+],
+"model": [
+"swift"
+]
+},
+"taco": {
+"combined": [
+"brute taco van",
+"brute van de taco"
+],
+"model": [
+"taco van",
+"van de taco"
+]
+},
+"tailgater2": {
+"combined": [
+"obey tailgater s"
+],
+"model": [
+"tailgater s"
+]
+},
+"tao": {
+"combined": [
+"nagasaki tao"
+],
+"model": [
+"tao"
+]
+},
+"telehandler": {
+"combined": [],
+"model": [
+"manipulador telescopico th42",
+"th42 telehandler"
+]
+},
+"tempesta": {
+"combined": [
+"pegassi tempesta"
+],
+"model": [
+"tempesta"
+]
+},
+"thrax": {
+"combined": [
+"truffade thrax"
+],
+"model": [
+"thrax"
+]
+},
+"tiptruck": {
+"combined": [
+"declasse d7700"
+],
+"model": [
+"d7700"
+]
+},
+"torlan": {
+"combined": [
+"calder torlan"
+],
+"model": [
+"torlan"
+]
+},
+"toros": {
+"combined": [
+"pegassi toros"
+],
+"model": [
+"toros"
+]
+},
+"towtruck": {
+"combined": [
+"'80 interstate yankee",
+"interstate yankee (1980)"
+],
+"model": [
+"yankee",
+"yankee (1980)"
+]
+},
+"tractor2": {
+"combined": [
+"'99 jack sheepe fieldmaster",
+"jack sheepe fieldmaster (1999)"
+],
+"model": [
+"fieldmaster",
+"fieldmaster (1999)"
+]
+},
+"transgressor": {
+"combined": [
+"'67 transgressor",
+"sirius transgressor (1967)"
+],
+"model": [
+"transgressor",
+"transgressor (1967)"
+]
+},
+"tribike": {
+"combined": [
+"endurex aerobike"
+],
+"model": [
+"aerobike"
+]
+},
+"trotter": {
+"combined": [
+"'95 willard trotter",
+"willard trotter (1995)"
+],
+"model": [
+"trotter",
+"trotter (1995)"
+]
+},
+"tulip": {
+"combined": [
+"'72 declasse tulip",
+"declasse tulip (1972)"
+],
+"model": [
+"tulip",
+"tulip (1972)"
+]
+},
+"tulip2": {
+"combined": [
+"'78 declasse tulip m-100",
+"declasse tulip m-100 (1978)"
+],
+"model": [
+"tulip m-100",
+"tulip m-100 (1978)"
+]
+},
+"valkyrie": {
+"combined": [
+"buckingham valkyrie"
+],
+"model": [
+"valkyrie"
+]
+},
+"vamos": {
+"combined": [
+"'74 declasse vamos"
+],
+"model": [
+"vamos"
+]
+},
+"vectre": {
+"combined": [
+"emperor vectre"
+],
+"model": [
+"vectre"
+]
+},
+"verus": {
+"combined": [
+"dinka verus"
+],
+"model": [
+"verus"
+]
+},
+"vigero3": {
+"combined": [
+"declasse vigero zx conversivel",
+"declasse vigero zx convertible"
+],
+"model": [
+"vigero zx conversivel",
+"vigero zx convertible"
+]
+},
+"vitello": {
+"combined": [
+"pegassi vitello"
+],
+"model": [
+"vitello"
+]
+},
+"vivanite": {
+"combined": [
+"karin vivanite"
+],
+"model": [
+"vivanite"
+]
+},
+"volatus": {
+"combined": [
+"buckingham volatus"
+],
+"model": [
+"volatus"
+]
+},
+"vstr": {
+"combined": [
+"albany v-str"
+],
+"model": [
+"v-str"
+]
+},
+"walton": {
+"combined": [
+"'81 declasse walton",
+"declasse walton (1981)"
+],
+"model": [
+"walton",
+"walton (1981)"
+]
+},
+"wastelander": {
+"combined": [
+"hvy wastelander"
+],
+"model": []
+},
+"willard": {
+"combined": [
+"willard transient"
+],
+"model": []
+},
+"windsor2": {
+"combined": [
+"buckingham windsor drop"
+],
+"model": [
+"windsor drop"
+]
+},
+"woodland": {
+"combined": [
+"'85 schyster woodland",
+"schyster woodland (1985)"
+],
+"model": [
+"woodland",
+"woodland (1985)"
+]
+},
+"wymankitcar": {
+"combined": [
+"reynolds kit car"
+],
+"model": [
+"kit car"
+]
+},
+"xls": {
+"combined": [
+"benefactor xls"
+],
+"model": [
+"xls"
+]
+},
+"yakuruna": {
+"combined": [
+"calder yakuruna"
+],
+"model": [
+"yakuruna"
+]
+},
+"yosemite": {
+"combined": [
+"'67 declasse yosemite",
+"declasse yosemite (1967)"
+],
+"model": [
+"yosemite",
+"yosemite (1967)"
+]
+},
+"yosemite1500": {
+"combined": [
+"declasse yosemite 1500"
+],
+"model": [
+"yosemite 1500"
+]
+},
+"youga2": {
+"combined": [
+"'74 bravado youga",
+"bravado youga (1974)"
+],
+"model": [
+"youga",
+"youga (1974)"
+]
+},
+"yougaxl": {
+"combined": [
+"'79 bravado youga xl",
+"bravado youga xl (1979)"
+],
+"model": [
+"youga xl",
+"youga xl (1979)"
+]
+},
+"zion2": {
+"combined": [
+"ubermacht apoc"
+],
+"model": [
+"apoc"
+]
+},
+"zombieb": {
+"combined": [
+"western zombie bobber"
+],
+"model": [
+"zombie bobber"
+]
+},
+"zorrusso": {
+"combined": [
+"granforma zorrusso"
+],
+"model": [
+"zorrusso"
+]
+}
+}
+}

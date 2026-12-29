@@ -2,9 +2,10 @@
 
 Nothing here runs the mod. Layers, each adding findings:
   1. Microsoft Defender scans the download and what it unpacks to (it reports only; it changes nothing).
-  2. Reputation by hash only: VirusTotal and MalwareBazaar, if you have given Orion your own free API keys
-     (Settings > Keys, or the VIRUSTOTAL_API_KEY / MALWAREBAZAAR_AUTH_KEY environment variables). Only the
-     file's SHA-256 is sent; the file itself is never uploaded. Without keys this layer is skipped.
+  2. Reputation by hash only: VirusTotal and MalwareBazaar. Keys come from the VIRUSTOTAL_API_KEY /
+     MALWAREBAZAAR_AUTH_KEY environment variables, then Orion's Settings > Keys, then the ones Security Companion
+     keeps (%LOCALAPPDATA%\\SecurityCompanion\\config.json). Only the file's SHA-256 is sent; the file itself is
+     never uploaded. Without keys this layer is skipped.
   3. A look inside every program file (.asi/.dll/.exe): what Windows functions it imports, the text in it,
      whether it is packed. Game mods normally patch the game's memory and read keys; they don't need the
      internet, start other programs, write autostart entries or read browser data.
@@ -356,7 +357,19 @@ def defender(paths):
 KEY_SOURCE = None   # the app sets this: a function returning (virustotal key, malwarebazaar key) from its settings
 
 
+def _companion_keys():
+    """The keys Security Companion keeps (the last place looked)."""
+    p = os.path.join(os.environ.get("LOCALAPPDATA", ""), "SecurityCompanion", "config.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return (d.get("virustotal_api_key") or "").strip(), (d.get("malwarebazaar_auth_key") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        return "", ""
+
+
 def _keys():
+    """Environment variables first, then Orion's Settings > Keys, then Security Companion's config."""
     vt, mb = os.environ.get("VIRUSTOTAL_API_KEY", ""), os.environ.get("MALWAREBAZAAR_AUTH_KEY", "")
     if KEY_SOURCE and not (vt and mb):
         try:
@@ -364,6 +377,9 @@ def _keys():
             vt, mb = vt or a or "", mb or b or ""
         except Exception:
             pass
+    if not (vt and mb):
+        a, b = _companion_keys()
+        vt, mb = vt or a, mb or b
     return vt.strip(), mb.strip()
 
 

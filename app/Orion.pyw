@@ -23,6 +23,10 @@ sys.path.insert(0, ROOT)
 import gta6tools as T  # noqa: E402
 import launchers as L  # noqa: E402
 import webview  # noqa: E402
+try:  # Kerosene spawner pictures of the switched-on car packs (kerosene_previews.py beside gta6tools.py)
+    import kerosene_previews as KP  # noqa: E402
+except Exception:
+    KP = None
 
 LOG = os.path.join(T.STATE, "app.log")
 STARTUP_LNK = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup\Orion.lnk")
@@ -87,6 +91,75 @@ class Api:
         log("%s: %s" % (kind, msg))
         with self._lock:
             self._events.append({"kind": kind, "msg": msg, "time": T.now_iso()})
+
+    def _kerosene_previews(self):
+        """After a car switch: Kerosene's spawner pictures follow the cars that are on (in the background)."""
+        if not KP:
+            return
+
+        def run():
+            while True:
+                self._kp_again = False
+                r = self._job("kerosene previews", KP.refresh)
+                if isinstance(r, dict) and r.get("error") == "Already running.":
+                    self._kp_again = True  # the running one goes again when it ends
+                    return
+                if isinstance(r, dict) and r.get("msg"):
+                    self._event("good" if r.get("ok") else "bad", r["msg"])
+                elif isinstance(r, dict) and r.get("error"):
+                    self._event("bad", "Kerosene previews: " + r["error"])
+                if not self._kp_again:
+                    return
+        threading.Thread(target=run, daemon=True).start()
+
+    def _badge_textures(self, force=False):
+        """After a car pack goes on, off, in or out: rebuild the texture stores with the switched-on packs' badges (in the
+        background; only when something changed, or force from the Rebuild badges button)."""
+        try:
+            if not force and not T.storetex_pending():
+                return False
+        except Exception:
+            log(traceback.format_exc())
+            return False
+
+        def run():
+            while True:
+                self._bt_again = False
+                r = self._job("badge textures", lambda p: T.storetex_sync(p, force=force))
+                if isinstance(r, dict) and (r.get("error") == "Already running." or r.get("busy")):
+                    self._bt_again = True  # the running one goes again when it ends
+                    return
+                if isinstance(r, dict) and r.get("msg"):
+                    self._event("good" if r.get("ok") else "bad", r["msg"])
+                elif isinstance(r, dict) and r.get("error"):
+                    self._event("bad", "Badge textures: " + r["error"])
+                if not self._bt_again:
+                    return
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _car_names(self):
+        """After the switched-on car packs change: Real Car Names' own-names file follows them (or waits for the game to close)."""
+        try:
+            r = T.carnames_sync()
+        except Exception:
+            log("car names:\n" + traceback.format_exc())
+            return
+        if r.get("changed") or not r.get("ok"):
+            self._event("good" if r.get("ok") else "bad", r["msg"])
+        elif r.get("pending"):
+            log(r["msg"])
+
+    def _cars_changed(self):
+        self._kerosene_previews()
+        self._badge_textures()
+        self._car_names()
+
+    def badges_rebuild(self):
+        if T.game_running():
+            return {"ok": False, "msg": "Close the game first: the loader reads the stores when it starts."}
+        self._badge_textures(force=True)
+        return {"ok": True, "msg": "Rebuilding the badge textures in the background (about 30 s per store)..."}
 
     def _job(self, name, fn):
         with self._lock:
@@ -180,6 +253,8 @@ class Api:
         who = L.current()
         r = who.set(name, bool(on)) if who else T.mod_set(name, bool(on))
         log("mod %s %s%s: %s" % (name, "on" if on else "off", " in " + who.name if who else "", r["msg"]))
+        if r["ok"] and not who:
+            self._cars_changed()
         r["updates"] = L.view()
         return r
 
@@ -225,6 +300,8 @@ class Api:
         who = L.current()
         r = T.preset_apply(name, who)
         log("preset %s: %s" % (name, r["msg"]))
+        if r.get("switched") and not who:
+            self._cars_changed()
         r["updates"] = L.view()
         return r
 
@@ -242,6 +319,41 @@ class Api:
         r = T.preset_delete(name, L.current())
         r["updates"] = L.view()
         return r
+
+    def car_choose(self, host, name=None):
+        with self._lock:
+            if "updates" in self._busy:
+                return {"ok": False, "msg": "Wait for the update check to finish."}
+        r = T.car_choose(host, name or None)
+        log("car %s -> %s: %s" % (host, name or "stock", r["msg"]))
+        if r["ok"]:
+            self._cars_changed()
+        r["updates"] = L.view()
+        return r
+
+    def car_files_check(self):
+        """Check car files: every installed full-detail pack's models against the game's 64 KB rule (report only)."""
+        try:
+            r = T.car_files_check()
+        except Exception as e:
+            log("car files check failed:\n%s" % traceback.format_exc())
+            return {"ok": False, "msg": "Couldn't check the car files (%s)." % e}
+        log("car files check: " + r["msg"])
+        return {"ok": r["ok"], "msg": r["msg"]}
+
+    def car_thumb(self, name):
+        try:
+            return T.car_thumb(name)
+        except Exception:
+            log(traceback.format_exc())
+            return None
+
+    def car_renders(self, name):
+        c = (L.view().get("cars") or {}).get(name) or {}
+        if c.get("renders") and os.path.isdir(c["renders"]):
+            os.startfile(c["renders"])
+            return {"ok": True}
+        return {"ok": False, "msg": "No renders folder for that car."}
 
     def open_folder(self, name):
         for row in L.view()["rows"]:
@@ -327,6 +439,8 @@ class Api:
                 T.refresh_one(r["name"])
             except Exception:
                 log(traceback.format_exc())
+            self._badge_textures()
+            self._car_names()
         elif plan:
             T.failed_note(r, plan.get("name"), None, plan.get("source"), plan.get("src_path") or plan.get("file"), "install")
         if who and r.get("ok") and r.get("name"):
@@ -349,10 +463,13 @@ class Api:
     def mod_uninstall(self, name):
         r = T.mod_uninstall(name)
         log("uninstall %s: %s" % (name, r["msg"]))
+        if r.get("ok"):
+            self._badge_textures()
+            self._car_names()
         r["updates"] = L.view()
         return r
 
-    def loader_update(self):   # the vicerpf_mods loader (serves loose and rebuilt archive files to the game)
+    def loader_update(self):   # the vicerpf_mods loader (serves Two-Car Garages and the full-detail car packs)
         r = self._job("loader", lambda p: T.loader_update(p))
         if isinstance(r, dict) and "error" in r:
             r = {"ok": False, "msg": r["error"]}
@@ -567,6 +684,8 @@ class Api:
         self._game = T.game_running()
         if not self._game:
             self._auto_fix("when the app started")
+            if T.carnames_pending():
+                self._car_names()
         time.sleep(3)   # the window first
         try:
             L.warm()
@@ -589,6 +708,8 @@ class Api:
                 self._event("info", "Game closed.")
                 time.sleep(5)  # let the mods finish writing
                 self._auto_fix("after the game closed")
+                if T.carnames_pending():   # car packs switched while it ran
+                    self._car_names()
             self._game = now
 
 

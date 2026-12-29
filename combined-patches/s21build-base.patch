@@ -1,0 +1,583 @@
+diff --git a/src/builder/src/main.rs b/src/builder/src/main.rs
+index 2e80ac0..7b1c929 100644
+--- a/src/builder/src/main.rs
++++ b/src/builder/src/main.rs
+@@ -16,11 +16,36 @@ use serde_json::Value;
+ use std::collections::BTreeMap;
+ use std::io::Write;
+ use std::path::{Path, PathBuf};
+-use vicerpf_core::{exe::Exe, rpf::{Archive, Source}, write::{graft, needs, Graft}};
++use vicerpf_core::{exe::Exe, rpf::{Archive, FileSource, Source}, write::{graft, needs, Graft}};
+ 
++mod overlay;
+ mod reg;
++mod verify;
+ mod vc;
+ 
++// Combined car patches: with `--base <folder of .carpatch>` the archives, the register, the car list and
++// the shared lists are read through those patches (as carswap serves them), so the cars are added on top of them.
++// A car's own S21DIFF1 donors are still read from the game as it is (the diffs were made against it), and every
++// part's old bytes are the game file's own, so the loader's check passes. Without --base: s21build 6 as it was.
++static BASE: std::sync::OnceLock<overlay::Set> = std::sync::OnceLock::new();
++
++/// The game file read through the base patches (or as it is).
++fn view(path: &Path) -> Result<std::sync::Arc<dyn Source>> {
++    match BASE.get() {
++        Some(set) => {
++            let o = overlay::Overlay::new(path, set)?;
++            if o.parts.is_empty() { Ok(std::sync::Arc::new(FileSource(path.to_path_buf()))) } else { Ok(std::sync::Arc::new(o)) }
++        }
++        None => Ok(std::sync::Arc::new(FileSource(path.to_path_buf()))),
++    }
++}
++
++fn open_view(exe: &Exe, path: &Path) -> Result<Archive> {
++    let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
++    let len = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?.len();
++    Archive::open_source(exe, view(path)?, path, 0, len, label)
++}
++
+ const VERSION: &str = "s21build 6";
+ const PACKS: &str = "packs.rpf";
+ const SHEETS: u64 = 0x323d_f7ea_46ec_4c21; // nested archive of the cars' sheets
+@@ -140,7 +165,7 @@ fn specs(exe: &Exe, game: &Path, dir: &Path, list: &Value, into: &mut BTreeMap<S
+             // the game entry it changes: "from" (and "from_archive") when it is not the one it is made like
+             let l = if g["from"].is_null() { like.context("a change file without the entry it changes")? } else { hex(&g["from"])? };
+             let a = if g["from_archive"].is_null() { arch } else { hex(&g["from_archive"])? };
+-            bytes = diff_apply(&bytes, &get(exe, game, &file, a, l)?).with_context(|| format!("{path}"))?;
++            bytes = diff_apply(&bytes, &get_stock(exe, game, &file, a, l)?).with_context(|| format!("{path}"))?;
+         }
+         let needs = match g["needs"].as_array() { Some(l) => l.iter().map(hex).collect::<Result<_>>()?, None => Vec::new() };
+         let s = Spec { name: hex(&g["name"])?, ty: g["ty"].as_u64().map(|v| v as u8), like, h32: g["h32"].as_u64().map(|v| v as u32), virt: g["virt"].as_u64().unwrap_or(0), bytes, needs };
+@@ -169,10 +194,11 @@ impl Source for Seen {
+ /// the .carpatch adding `archives`' grafts to `file` (as addon.exe does, read back the way the game reads)
+ fn patch(exe: &Exe, game: &Path, file: &str, archives: &BTreeMap<u64, Vec<Spec>>) -> Result<Vec<u8>> {
+     let path = game.join(file);
+-    let outer = Archive::open(exe, &path)?;
++    let outer = open_view(exe, &path)?;
++    let real = FileSource(path.clone());
+     let mut parts: Vec<Part> = Vec::new();
+     for (&h, list) in archives {
+-        let ar = if h == 0 { Archive::open(exe, &path)? } else { outer.nested(exe, outer.entries.iter().find(|e| e.name == h).with_context(|| format!("{file}: no archive {h:016x}"))?, "n")? };
++        let ar = if h == 0 { open_view(exe, &path)? } else { outer.nested(exe, outer.entries.iter().find(|e| e.name == h).with_context(|| format!("{file}: no archive {h:016x}"))?, "n")? };
+         let mut want = std::collections::HashMap::new();
+         let mut asked: std::collections::HashMap<u64, (u64, Vec<u64>)> = Default::default();
+         let mut likes: std::collections::HashMap<u64, u64> = Default::default();
+@@ -184,11 +210,26 @@ fn patch(exe: &Exe, game: &Path, file: &str, archives: &BTreeMap<u64, Vec<Spec>>
+             g.push(Graft { name: x.name, ty: x.ty, like: x.like, hash32: x.h32, virt: x.virt, bytes: x.bytes.clone(), needs: x.needs.clone() });
+         }
+         let (table, placed) = graft(exe, &ar, g)?;
+-        let old = ar.src.read_at(ar.base, ar.header.toc_size() as usize)?;
++        // old bytes: the game file's own (what the loader checks), not the base's
++        let old = real.read_at(ar.base, ar.header.toc_size() as usize)?;
+         let mut mine: Vec<Part> = vec![(ar.base, vec![ar.base, ar.base + 0x40], old, table)];
+         for q in placed {
+             let o = ar.base + q.offset;
+-            let old = ar.src.read_at(o, if q.old == 0 { 16 } else { q.old as usize })?;
++            // an entry replaced where it stands: its old bytes are the ones it has in the game file. Through a base
++            // that grew it, q.old is the grown size, and the loader would then also serve these bytes to reads that
++            // begin inside the growth, where the entries after it begin in the game file (found 2026-12-25).
++            let old_len = if q.old == 0 { 16 } else if BASE.get().is_some() {
++                let ty = list.iter().find(|s| s.name == q.name).and_then(|s| s.ty);
++                let st = if h == 0 { Archive::open(exe, &path)? } else {
++                    let so = Archive::open(exe, &path)?;
++                    let e = so.entries.iter().find(|e| e.name == h).context("no stock archive")?.clone();
++                    so.nested(exe, &e, "stock")?
++                };
++                let e = st.entries.iter().find(|e| e.name == q.name && e.ty == ty).with_context(|| format!("{:016x}: not in the game file", q.name))?;
++                ensure!(e.offset == q.offset, "{:016x}: moved by the base", q.name);
++                e.stored
++            } else { q.old };
++            let old = real.read_at(o, old_len as usize)?;
+             mine.push((o, q.starts.iter().map(|s| ar.base + s).collect(), old, q.bytes));
+         }
+         let seen = Archive::open_source(exe, std::sync::Arc::new(Seen { src: ar.src.clone(), parts: mine.iter().map(|p| (p.0, p.1.clone(), vec![], p.3.clone())).collect() }), &path, ar.base, ar.len, "seen".into())?;
+@@ -232,7 +273,7 @@ fn patch(exe: &Exe, game: &Path, file: &str, archives: &BTreeMap<u64, Vec<Spec>>
+ }
+ 
+ fn stock(exe: &Exe, game: &Path, name: u64) -> Result<Vec<u8>> {
+-    let outer = Archive::open(exe, &game.join(PACKS))?;
++    let outer = open_view(exe, &game.join(PACKS))?;
+     let ar = outer.nested(exe, outer.entries.iter().find(|e| e.name == SHEETS).context("no sheets archive")?, "n")?;
+     let e = ar.entries.iter().find(|e| e.name == name && e.ty == Some(11)).with_context(|| format!("no entry {name:016x}"))?;
+     ar.read(exe, e)
+@@ -240,8 +281,15 @@ fn stock(exe: &Exe, game: &Path, name: u64) -> Result<Vec<u8>> {
+ 
+ /// entry `name` (11 = file type first, else any) of `file` (nested archive `arch`, or the file itself when 0)
+ fn get(exe: &Exe, game: &Path, file: &str, arch: u64, name: u64) -> Result<Vec<u8>> {
+-    let path = game.join(file);
+-    let outer = Archive::open(exe, &path)?;
++    get_from(exe, open_view(exe, &game.join(file))?, file, arch, name)
++}
++
++/// the same from the game as it is (the donors S21DIFF1 files were made against)
++fn get_stock(exe: &Exe, game: &Path, file: &str, arch: u64, name: u64) -> Result<Vec<u8>> {
++    get_from(exe, Archive::open(exe, &game.join(file))?, file, arch, name)
++}
++
++fn get_from(exe: &Exe, outer: Archive, file: &str, arch: u64, name: u64) -> Result<Vec<u8>> {
+     let ar = if arch == 0 { outer } else { outer.nested(exe, outer.entries.iter().find(|e| e.name == arch).with_context(|| format!("{file}: no archive {arch:016x}"))?, "n")? };
+     let mut l: Vec<_> = ar.entries.iter().filter(|e| e.name == name).collect();
+     l.sort_by_key(|e| e.ty != Some(11));
+@@ -331,21 +379,36 @@ fn run() -> Result<()> {
+         std::fs::write(&a[5], e)?;
+         return Ok(())
+     }
++    // --verify <game> <set L list> <set C list> <set S list> <report.json>: see verify.rs
++    if a.first().map(|s| s.as_str()) == Some("--verify") {
++        return verify::run(&a[1..]);
++    }
+     if a.first().map(|s| s.as_str()) == Some("--vc") {
+         std::fs::write(&a[1], vc::merge(&std::fs::read(&a[2])?, &a[3..])?)?;
+         return Ok(())
+     }
+-    let (mut force, mut only, mut out_dir) = (false, None::<Vec<String>>, None::<PathBuf>);
++    let (mut force, mut only, mut out_dir, mut base_dir) = (false, None::<Vec<String>>, None::<PathBuf>, None::<PathBuf>);
+     while let Some(x) = a.first().cloned() {
+         match x.as_str() {
+             "--force" => { force = true; a.remove(0); }
+             "--cars" => { a.remove(0); only = Some(a.remove(0).split(',').filter(|s| !s.is_empty()).map(String::from).collect()); }
+             "--out" => { a.remove(0); out_dir = Some(PathBuf::from(a.remove(0))); }
++            "--base" => { a.remove(0); base_dir = Some(PathBuf::from(a.remove(0))); }
+             _ => break,
+         }
+     }
+     let mods = PathBuf::from(a.first().context("usage: s21build [--force] [--cars a,b] [--out dir] <mods folder> [<game folder>]")?);
+     let game = match a.get(1) { Some(g) => PathBuf::from(g), None => find_game(&mods)? };
++    let mut base_note = None;
++    if let Some(d) = &base_dir {
++        let mut set = overlay::Set::from_dir(d)?;
++        ensure!(set.refused.is_empty(), "the base patches refuse each other: {:?}", set.refused);
++        set.check(&game)?;
++        println!("base: {} patches over {} files; unused by the loader (old bytes not the game's): {:?}", set.files.len(), set.archives().len(), set.unusable);
++        base_note = Some(serde_json::json!({"base": d, "patches": set.files.iter().map(|f| &f.name).collect::<Vec<_>>(),
++            "unusable": set.unusable.iter().map(|u| serde_json::json!({"file": u.0, "why": u.1})).collect::<Vec<_>>()}));
++        let _ = BASE.set(set);
++    }
+     let home = mods.join("s21carloader");
+     let cache = out_dir.unwrap_or_else(|| home.join("cache"));
+     let shared_dir = home.join("shared");
+@@ -446,6 +509,7 @@ fn run() -> Result<()> {
+             log(&mut lf, &format!("{file}: {} entries, {} bytes, {:.1} s", archives.values().map(|v| v.len()).sum::<usize>(), p.len(), t.elapsed().as_secs_f32()));
+         }
+     }
++    if let Some(n) = &base_note { std::fs::write(tmp.join("base-usable.json"), serde_json::to_string_pretty(n)?)?; }
+     std::fs::write(tmp.join("state.txt"), format!("{sig}\n{}\n", cars.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(",")))?;
+     log(&mut lf, &format!("done in {:.1} s", t0.elapsed().as_secs_f32()));
+     drop(lf);
+diff --git a/src/builder/src/overlay.rs b/src/builder/src/overlay.rs
+new file mode 100644
+index 0000000..7226ecb
+--- /dev/null
++++ b/src/builder/src/overlay.rs
+@@ -0,0 +1,211 @@
++//! Combined car patches composer: .carpatch v2 sets read the way carswap.dll / s21carloader.dll serve them to the game.
++//!
++//! Rules copied from the loader (s21carloader.c, "built from carswap"):
++//! - patches load in the folder's order; a patch with a part whose old bytes overlap a part of an
++//!   earlier patch of the same archive (file size) is left out whole ("replaces the same data as ...");
++//! - a read at `at` gets a part's new bytes over [offset, offset + new) when the part has no starts, or
++//!   when `at` is one of its starts, or (old > 16) when `at` lies strictly inside [offset, offset + old);
++//! - parts are applied in load order, so a later one wins where two apply.
++use anyhow::{bail, ensure, Context, Result};
++use std::io::{Read, Seek, SeekFrom};
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++use vicerpf_core::rpf::{FileSource, Source};
++
++#[derive(Clone)]
++pub struct OPart {
++    pub off: u64,
++    pub old: u64,
++    pub new: u64,
++    pub starts: Vec<u64>,
++    pub file: Arc<PathBuf>,
++    /// where the old and the new bytes start in the patch file
++    pub old_at: u64,
++    pub new_at: u64,
++}
++
++pub struct PatchFile {
++    pub name: String,
++    pub path: PathBuf,
++    pub archive: u64,
++    pub flags: u32,
++    pub parts: Vec<OPart>,
++}
++
++pub fn read_patch(path: &Path) -> Result<PatchFile> {
++    let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
++    let len = f.metadata()?.len();
++    let mut h = [0u8; 32];
++    f.read_exact(&mut h)?;
++    ensure!(&h[..8] == b"CARPATCH", "{}: not a .carpatch", path.display());
++    let ver = u32::from_le_bytes(h[8..12].try_into()?);
++    let flags = u32::from_le_bytes(h[12..16].try_into()?);
++    let count = u32::from_le_bytes(h[16..20].try_into()?);
++    let archive = u64::from_le_bytes(h[24..32].try_into()?);
++    ensure!(ver == 2 && flags & !1 == 0, "{}: version {ver}, flags {flags}", path.display());
++    let file = Arc::new(path.to_path_buf());
++    let mut at = 32u64;
++    let mut parts = Vec::new();
++    for _ in 0..count {
++        let mut p = [0u8; 32];
++        f.seek(SeekFrom::Start(at))?;
++        f.read_exact(&mut p)?;
++        let off = u64::from_le_bytes(p[0..8].try_into()?);
++        let old = u64::from_le_bytes(p[8..16].try_into()?);
++        let new = u64::from_le_bytes(p[16..24].try_into()?);
++        let n = u32::from_le_bytes(p[24..28].try_into()?) as usize;
++        at += 32;
++        let mut s = vec![0u8; 8 * n];
++        f.read_exact(&mut s)?;
++        let starts = s.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
++        at += 8 * n as u64;
++        let old_at = at;
++        let new_at = at + old;
++        at = new_at + new;
++        ensure!(old > 0 && new > 0 && at <= len, "{}: a part past the end", path.display());
++        parts.push(OPart { off, old, new, starts, file: file.clone(), old_at, new_at });
++    }
++    ensure!(at == len, "{}: {} bytes after the last part", path.display(), len - at);
++    Ok(PatchFile { name: path.file_name().unwrap().to_string_lossy().into_owned(), path: path.to_path_buf(), archive, flags, parts })
++}
++
++/// A set of patches as one loader instance takes them (load order and refusals included).
++pub struct Set {
++    pub files: Vec<PatchFile>,
++    pub refused: Vec<(String, String)>,
++    /// patches the loader takes but then leaves unused, because the game file doesn't hold their old bytes
++    /// (they still count for the overlap check at load: they were loaded)
++    pub unusable: Vec<(String, String)>,
++}
++
++impl Set {
++    /// `paths` in the order the loader finds them (FindFirstFile on NTFS: names compared without case).
++    pub fn load(mut paths: Vec<PathBuf>) -> Result<Set> {
++        paths.sort_by_key(|p| p.file_name().unwrap().to_string_lossy().to_uppercase());
++        let mut files: Vec<PatchFile> = Vec::new();
++        let mut refused = Vec::new();
++        for p in paths {
++            let pf = read_patch(&p)?;
++            let clash = files.iter().filter(|o| o.archive == pf.archive).find(|o| {
++                o.parts.iter().any(|a| pf.parts.iter().any(|b| b.off < a.off + a.old && a.off < b.off + b.old))
++            });
++            match clash {
++                Some(o) => refused.push((pf.name.clone(), o.name.clone())),
++                None => files.push(pf),
++            }
++        }
++        Ok(Set { files, refused, unusable: vec![] })
++    }
++    pub fn from_dir(dir: &Path) -> Result<Set> {
++        let mut v = Vec::new();
++        for e in std::fs::read_dir(dir)? {
++            let p = e?.path();
++            if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("carpatch")) { v.push(p) }
++        }
++        Set::load(v)
++    }
++    /// One path per line (blank lines and # comments left out).
++    pub fn from_list(list: &Path) -> Result<Set> {
++        let t = std::fs::read_to_string(list)?;
++        Set::load(t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(PathBuf::from).collect())
++    }
++    pub fn parts_for(&self, archive: u64) -> Vec<OPart> {
++        self.files.iter().filter(|f| f.archive == archive && !self.unusable.iter().any(|u| u.0 == f.name))
++            .flat_map(|f| f.parts.iter().cloned()).collect()
++    }
++    /// The loader's check before a patch's first use: every part's old bytes must be the game file's.
++    pub fn check(&mut self, game: &Path) -> Result<()> {
++        let files = game_files(game, &self.archives())?;
++        let mut bad = Vec::new();
++        for f in &self.files {
++            let gp = files.get(&f.archive).with_context(|| format!("{}: no game file of {} bytes", f.name, f.archive))?;
++            if let Some(why) = holds_original(gp, f)? { bad.push((f.name.clone(), why)) }
++        }
++        self.unusable = bad;
++        Ok(())
++    }
++    pub fn archives(&self) -> Vec<u64> {
++        let mut v: Vec<u64> = self.files.iter().map(|f| f.archive).collect();
++        v.sort_unstable();
++        v.dedup();
++        v
++    }
++}
++
++pub fn applies(p: &OPart, at: u64) -> bool {
++    if p.starts.is_empty() { return true }
++    if p.old > 16 && at > p.off && at < p.off + p.old { return true }
++    p.starts.contains(&at)
++}
++
++/// A game file read through a patch set.
++pub struct Overlay {
++    pub real: FileSource,
++    pub parts: Vec<OPart>,
++}
++
++impl Overlay {
++    pub fn new(path: &Path, set: &Set) -> Result<Overlay> {
++        let size = std::fs::metadata(path)?.len();
++        Ok(Overlay { real: FileSource(path.to_path_buf()), parts: set.parts_for(size) })
++    }
++}
++
++impl Source for Overlay {
++    fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
++        let mut b = self.real.read_at(off, len)?;
++        let end = off + len as u64;
++        for p in &self.parts {
++            let from = off.max(p.off);
++            let to = end.min(p.off + p.new);
++            if from >= to || !applies(p, off) { continue }
++            let piece = FileSource((*p.file).clone()).read_at(p.new_at + (from - p.off), (to - from) as usize)?;
++            b[(from - off) as usize..(to - off) as usize].copy_from_slice(&piece);
++        }
++        Ok(b)
++    }
++}
++
++/// Whether the game file holds every part's old bytes (the loader's check before it uses a patch).
++pub fn holds_original(game_file: &Path, pf: &PatchFile) -> Result<Option<String>> {
++    let real = FileSource(game_file.to_path_buf());
++    for (i, p) in pf.parts.iter().enumerate() {
++        let mut done = 0u64;
++        while done < p.old {
++            let n = (p.old - done).min(16 << 20) as usize;
++            let a = real.read_at(p.off + done, n)?;
++            let b = FileSource((*p.file).clone()).read_at(p.old_at + done, n)?;
++            if a != b { return Ok(Some(format!("part {i} at {}: not the game's bytes", p.off))) }
++            done += n as u64;
++        }
++    }
++    Ok(None)
++}
++
++pub fn fnv64(b: &[u8]) -> u64 {
++    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
++    for x in b { h ^= *x as u64; h = h.wrapping_mul(0x100_0000_01b3); }
++    h
++}
++
++pub fn need(cond: bool, what: &str) -> Result<()> {
++    if !cond { bail!("{what}") }
++    Ok(())
++}
++
++/// The game files of these sizes (each size must be one file).
++pub fn game_files(game: &Path, sizes: &[u64]) -> Result<std::collections::HashMap<u64, PathBuf>> {
++    let mut out = std::collections::HashMap::new();
++    let mut stack = vec![game.to_path_buf()];
++    while let Some(d) = stack.pop() {
++        for e in std::fs::read_dir(&d)? {
++            let e = e?;
++            let p = e.path();
++            let m = e.metadata()?;
++            if m.is_dir() { stack.push(p) } else if sizes.contains(&m.len()) {
++                if out.insert(m.len(), p.clone()).is_some() { bail!("two game files of {} bytes", m.len()) }
++            }
++        }
++    }
++    Ok(out)
++}
+diff --git a/src/builder/src/verify.rs b/src/builder/src/verify.rs
+new file mode 100644
+index 0000000..e3e1ba6
+--- /dev/null
++++ b/src/builder/src/verify.rs
+@@ -0,0 +1,193 @@
++//! Combined car patches offline gate: reads the game through four patch sets the way the loader serves them and checks that the
++//! composed set (C) gives every entry the other mods meant:
++//!   R  the game as it is
++//!   L  the base mod alone (Real Car Logos as installed)
++//!   S  the add-on cars alone (s21build's own patches, built on R)
++//!   C  the composed set (what would be installed)
++//! For every entry the sets differ on: S left it alone -> C == L; S added it -> C == S; S changed it and L did not ->
++//! C == S; both changed it -> a merge (C must differ from both L and R; the register and car list are counted).
++//! Also: every part's old bytes are the game's, no patch of C is refused, headers read the same in pieces.
++use crate::overlay::{self, OPart, Overlay, Set};
++use anyhow::{bail, Context, Result};
++use serde_json::{json, Value};
++use std::collections::HashMap;
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++use vicerpf_core::{exe::Exe, rpf::{Archive, Entry, FileSource, Source}};
++
++const MERGED: u64 = 0x6c51_5f36_5f7b_df08;
++const CONTENT: u64 = 0xfbdb_cf41_2c1e_487f;
++
++struct Views { r: Archive, l: Archive, s: Archive, c: Archive }
++
++fn src(path: &Path, set: &Set) -> Result<Arc<dyn Source>> {
++    let o = Overlay::new(path, set)?;
++    if o.parts.is_empty() { Ok(Arc::new(FileSource(path.to_path_buf()))) } else { Ok(Arc::new(o)) }
++}
++
++fn ranges(parts: &[OPart]) -> Vec<(u64, u64)> {
++    parts.iter().map(|p| (p.off, p.off + p.old.max(p.new))).collect()
++}
++
++fn hits(r: &[(u64, u64)], a: u64, b: u64) -> bool { r.iter().any(|&(x, y)| x < b && a < y) }
++
++fn decoded(exe: &Exe, a: &Archive, e: &Entry) -> Result<Vec<u8>> {
++    match a.read(exe, e) {
++        Ok(b) => Ok(b),
++        Err(_) => a.read_raw(e), // texture codecs vicerpf does not decode: compared as stored
++    }
++}
++
++
++fn loc(e: &Entry) -> (u64, u64, u64, u64, Option<u32>) { (e.offset, e.stored, e.size, e.virt, e.hash32) }
++
++struct Ctx<'a> { exe: &'a Exe, rel: Vec<(u64, u64)>, out: Vec<Value>, fails: Vec<String>, merged: Vec<Value> }
++
++fn walk(cx: &mut Ctx, v: &Views, depth: u32) -> Result<()> {
++    let exe = cx.exe;
++    let mut names: Vec<(u64, Option<u8>)> = Vec::new();
++    for a in [&v.r, &v.l, &v.s, &v.c] {
++        for e in &a.entries { if !names.contains(&(e.name, e.ty)) { names.push((e.name, e.ty)) } }
++    }
++    for (name, ty) in names {
++        let pick = |a: &Archive| a.entries.iter().find(|x| x.name == name && x.ty == ty).cloned();
++        let (er, el, es, ec) = (pick(&v.r), pick(&v.l), pick(&v.s), pick(&v.c));
++        let label = format!("{}/{:016x}", v.c.label, name);
++        // irrelevant: the same place in every view, and no part of the sets that differ touches it
++        let same_loc = [&er, &el, &es, &ec].iter().all(|x| x.as_ref().map(loc) == er.as_ref().map(loc));
++        let touched = [(&v.r, &er), (&v.l, &el), (&v.s, &es), (&v.c, &ec)].iter().any(|(a, e)| {
++            e.as_ref().map_or(false, |e| hits(&cx.rel, a.base + e.offset, a.base + e.offset + e.stored.max(16)))
++        });
++        if same_loc && !touched { continue }
++        let Some(ec) = ec else {
++            if el.is_some() || es.is_some() { cx.fails.push(format!("{label}: missing from the composed set")) }
++            continue
++        };
++        // nested archive: go in
++        if depth < 4 && v.c.is_archive(&ec) {
++            let nest = |a: &Archive, e: &Option<Entry>| -> Result<Option<Archive>> {
++                match e { Some(e) if a.is_archive(e) => Ok(Some(a.nested(exe, e, &format!("{name:016x}"))?)), _ => Ok(None) }
++            };
++            let c = nest(&v.c, &Some(ec.clone()))?.unwrap();
++            let r = nest(&v.r, &er)?.context("nested archive the game doesn't have")?;
++            let l = nest(&v.l, &el)?.context("nested archive missing in L")?;
++            let s = nest(&v.s, &es)?.context("nested archive missing in S")?;
++            pieces_check(cx, &c)?;
++            walk(cx, &Views { r, l, s, c }, depth + 1)?;
++            continue;
++        }
++        let bc = decoded(exe, &v.c, &ec)?;
++        let read = |a: &Archive, e: &Option<Entry>| -> Result<Option<Vec<u8>>> { e.as_ref().map(|e| decoded(exe, a, e)).transpose() };
++        let (br, bl, bs) = (read(&v.r, &er)?, read(&v.l, &el)?, read(&v.s, &es)?);
++        let s_changed = bs != br;
++        let l_changed = bl != br;
++        let (kind, ok) = match (s_changed, l_changed) {
++            (false, _) => ("base's (C == L)", Some(&bc) == bl.as_ref()),
++            (true, false) if br.is_none() => ("added (C == S)", Some(&bc) == bs.as_ref()),
++            (true, false) => ("cars' (C == S)", Some(&bc) == bs.as_ref()),
++            (true, true) => ("merged (both changed)", Some(&bc) != bl.as_ref() && Some(&bc) != br.as_ref()),
++        };
++        if s_changed && l_changed {
++            cx.merged.push(json!({"entry": label, "R": br.as_ref().map(|b| b.len()), "L": bl.as_ref().map(|b| b.len()), "S": bs.as_ref().map(|b| b.len()), "C": bc.len()}));
++            if name == MERGED || name == CONTENT {
++                let (r, l, s) = (br.as_ref().unwrap(), bl.as_ref().unwrap(), bs.as_ref().unwrap());
++                let count = |b: &Vec<u8>| -> Result<usize> { if name == MERGED { crate::reg::count(b) } else { Ok(crate::vc::names(b)?.len()) } };
++                let (nr, nl, ns, nc) = (count(r)?, count(l)?, count(s)?, count(&bc)?);
++                let good = nc == nl + (ns - nr);
++                cx.merged.push(json!({"entry": label, "records": {"R": nr, "L": nl, "S": ns, "C": nc}, "ok": good}));
++                if !good { cx.fails.push(format!("{label}: {nc} records, expected {}", nl + ns - nr)) }
++                if name == CONTENT {
++                    let (ln, sn, cn) = (crate::vc::names(l)?, crate::vc::names(s)?, crate::vc::names(&bc)?);
++                    let want: Vec<&String> = ln.iter().chain(sn.iter().filter(|x| !ln.contains(x))).collect();
++                    if !want.iter().all(|x| cn.contains(x)) { cx.fails.push(format!("{label}: a car name is missing from the car list")) }
++                }
++            }
++        }
++        cx.out.push(json!({"entry": label, "kind": kind, "ok": ok, "bytes": bc.len(), "fnv": format!("{:016x}", overlay::fnv64(&bc))}));
++        if !ok { cx.fails.push(format!("{label}: {kind} does not hold")) }
++    }
++    Ok(())
++}
++
++
++/// The header read the way the game reads it (4 KiB, then 32 KiB pieces) gives the same bytes as one read.
++fn pieces_check(cx: &mut Ctx, a: &Archive) -> Result<()> {
++    let n = a.header.toc_size() as u64;
++    let whole = a.src.read_at(a.base, n as usize)?;
++    let mut got = Vec::new();
++    let mut at = 0u64;
++    let mut step = 4096u64;
++    while at < n {
++        let k = step.min(n - at);
++        got.extend(a.src.read_at(a.base + at, k as usize)?);
++        at += k;
++        step = 32768;
++    }
++    if got != whole { cx.fails.push(format!("{}: its header reads differently in pieces", a.label)) }
++    Ok(())
++}
++
++pub fn run(a: &[String]) -> Result<()> {
++    let [game, l, c, s, report] = a else { bail!("--verify <game> <L list> <C list> <S list> <report.json>") };
++    let game = PathBuf::from(game);
++    let exe = Exe::load(&game.join("game_scarlett_master.exe"))?;
++    let (mut sl, mut sc, mut ss) = (Set::from_list(Path::new(l))?, Set::from_list(Path::new(c))?, Set::from_list(Path::new(s))?);
++    for set in [&mut sl, &mut sc, &mut ss] { set.check(&game)? }
++    let empty = Set { files: vec![], refused: vec![], unusable: vec![] };
++    let mut fails: Vec<String> = Vec::new();
++    for (n, set) in [("L", &sl), ("C", &sc), ("S", &ss)] {
++        for (x, y) in &set.refused { fails.push(format!("{n}: {x} refused by the loader (same bytes as {y})")) }
++        if n == "C" { for (x, y) in &set.unusable { fails.push(format!("C: {x} would be left unused by the loader ({y})")) } }
++    }
++    let mut sizes: Vec<u64> = sl.archives().into_iter().chain(sc.archives()).chain(ss.archives()).collect();
++    sizes.sort_unstable();
++    sizes.dedup();
++    let files = overlay::game_files(&game, &sizes)?;
++    let checked = sc.files.len();
++    // the parts where L and C differ, and all of S
++    let lpaths: Vec<&PathBuf> = sl.files.iter().map(|f| &f.path).collect();
++    let cpaths: Vec<&PathBuf> = sc.files.iter().map(|f| &f.path).collect();
++    let mut per_file: Vec<Value> = Vec::new();
++    let mut entries: Vec<Value> = Vec::new();
++    let mut merged: Vec<Value> = Vec::new();
++    for size in &sizes {
++        let gp = &files[size];
++        let mut diff: Vec<OPart> = Vec::new();
++        for f in sc.files.iter().filter(|f| f.archive == *size && !lpaths.contains(&&f.path)) { diff.extend(f.parts.iter().cloned()) }
++        for f in sl.files.iter().filter(|f| f.archive == *size && !cpaths.contains(&&f.path)) { diff.extend(f.parts.iter().cloned()) }
++        diff.extend(ss.parts_for(*size));
++        if diff.is_empty() { continue }
++        let rel = ranges(&diff);
++        let head = FileSource(gp.clone()).read_at(0, 4)?;
++        let rel_name = gp.strip_prefix(&game).unwrap_or(gp).display().to_string();
++        if head != b"9FPR" {
++            // a texture store: the C patches must be untouched copies of L's or S's, with no part overlapping
++            for f in sc.files.iter().filter(|f| f.archive == *size && !lpaths.contains(&&f.path)) {
++                let b = std::fs::read(&f.path)?;
++                let same = ss.files.iter().any(|x| x.archive == *size && std::fs::read(&x.path).map_or(false, |y| y == b));
++                if !same { fails.push(format!("{rel_name}: {} is not a copy of an S patch", f.name)) }
++            }
++            per_file.push(json!({"file": rel_name, "kind": "store", "checked": "copies"}));
++            continue;
++        }
++        let len = std::fs::metadata(gp)?.len();
++        let open = |set: &Set| -> Result<Archive> { Archive::open_source(&exe, src(gp, set)?, gp, 0, len, rel_name.clone()) };
++        let v = Views { r: open(&empty)?, l: open(&sl)?, s: open(&ss)?, c: open(&sc)? };
++        let mut cx = Ctx { exe: &exe, rel, out: vec![], fails: vec![], merged: vec![] };
++        pieces_check(&mut cx, &v.c)?;
++        walk(&mut cx, &v, 0)?;
++        per_file.push(json!({"file": rel_name, "entries_checked": cx.out.len(), "fails": cx.fails.len()}));
++        entries.extend(cx.out);
++        merged.extend(cx.merged);
++        fails.extend(cx.fails);
++    }
++    let pass = fails.is_empty();
++    let rep = json!({"pass": pass, "fails": fails, "c_patches_checked_against_game": checked, "files": per_file, "merged": merged, "entries": entries,
++                     "refused": {"L": sl.refused, "C": sc.refused, "S": ss.refused},
++                     "unusable": {"L": sl.unusable, "C": sc.unusable, "S": ss.unusable}});
++    std::fs::write(report, serde_json::to_string_pretty(&rep)?)?;
++    println!("verify: {} entries, {} merged, {} problems -> {}", entries.len(), merged.len(), fails.len(), if pass { "PASS" } else { "FAIL" });
++    for f in &fails { println!("  {f}") }
++    if !pass { std::process::exit(2) }
++    Ok(())
++}

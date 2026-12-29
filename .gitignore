@@ -6,6 +6,9 @@ reports/
 backups/
 mod-backups/
 downloads/
+car-builds/
+tools/
+combined-patches/locks/
 build/
 *.log
 *.tmp

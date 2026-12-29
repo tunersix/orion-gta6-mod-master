@@ -64,8 +64,20 @@ section{display:none;max-width:1180px;margin:0 auto} section.active{display:bloc
 .scan.danger{background:rgba(255,90,100,.10);border-color:#7a2a33} .scan.danger b{color:var(--red)}
 .scan .f{color:var(--muted)} .scan details{margin-top:4px}
 .ghead{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px;margin:16px 2px 8px;font-weight:600} .ghead .n{margin-left:8px;color:var(--dim)}
+.ghead.fold{cursor:pointer;user-select:none} .ghead.fold::before{content:"\25BE  "} .ghead.fold.shut::before{content:"\25B8  "} .ghead.fold:hover{color:var(--text)}
 .presetbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:9px 14px;margin:0 0 12px}
 .presetbar .grow{flex:1} .presetbar .pinfo{flex-basis:100%;margin-top:2px}
+.car-host{color:var(--gold);font-weight:600}
+.carpick{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+.carpick .top{display:flex;gap:10px;align-items:center;flex-wrap:wrap} .carpick .top .grow{flex:1}
+.carpick .opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;margin-top:9px}
+.carpick .opt{display:flex;gap:10px;align-items:flex-start;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;cursor:pointer}
+.carpick .opt.on{border-color:#6b5426;box-shadow:inset 3px 0 0 var(--gold)} .carpick .opt.dis{cursor:default}
+#bigpic{position:fixed;z-index:9999;pointer-events:none;width:640px;max-width:70vw;border-radius:10px;border:1px solid #2a2f3a;box-shadow:0 12px 40px #000c;background:#14171d;display:none}
+img[data-thumb]{cursor:zoom-in}
+.carpick .opt img,.carpick .opt .ph{width:120px;height:75px;border-radius:6px;object-fit:cover;background:#14171d;flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:11px}
+.carpick .opt input{margin-top:3px} .carpick .opt .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px} .carpick .opt details{margin-top:4px}
+.fixes{margin:6px 0 0;padding-left:18px} .fixes li{font-size:12.5px;color:#c9ced8;margin:2px 0} .fixes .st{color:var(--muted)}
 select{font:inherit;color:var(--text);background:#0f1115;border:1px solid var(--line);border-radius:7px;padding:5px 8px}
 .switch input:disabled+span{opacity:.4;cursor:default}
 details.more{margin-top:1px} details.more>summary{list-style:none;cursor:pointer} details.more>summary::-webkit-details-marker{display:none}
@@ -202,7 +214,7 @@ let A = null;
 const S = {tab: localStorage.getItem("tab") || "updates", cat: "all", q: "", view: localStorage.getItem("view") || "new", keep: new Set(), onlyNew: false, showHidden: false,
            busy: [], progress: {}, instOpen: false, instBusy: false, plan: null, failed: null, mq: "", sort: localStorage.getItem("sort") || "recent", onlyUps: false, toggling: false, game: false, updates: null, mods: null, runners: null, ach: null, settings: {}, startup: false,
            catalog: null, folders: null, linkState: "off", paths: {}, rsrc: localStorage.getItem("rsrc") || "all", rkind: "", csub: "", cq: "", csort: localStorage.getItem("csort") || "updated", awaitDl: null, pollN: 0,
-           preset: ""};
+           preset: "", carsShut: localStorage.getItem("carsShut") === "1"};
 
 function ago(iso){
   if(!iso) return "never";
@@ -423,6 +435,72 @@ function swCell(r){
        : r.state ? `<label class="switch" title="${esc(lock || (r.state === "absent" ? `Turn on${inL()} (copies it from ${mainName()})` : (r.state==="on" ? "Turn off" : "Turn on") + inL()))}"><input type="checkbox" data-toggle="${esc(r.name)}" ${r.state==="on"?"checked":""} ${(!r.can_toggle || S.game || S.toggling)?"disabled":""}><span></span></label>`
        : '<span style="width:40px"></span>';
 }
+function badgeLine(c){   // full-detail packs 1.1+: badge pictures that live in the game's texture stores
+  const b = c.badges; if(!b) return "";
+  return `<div class="meta ${b.cls === "bad" ? "bad" : ""}" title="${esc((b.stores || []).join(", "))}">Badges: ${b.count} decal${b.count === 1 ? "" : "s"} (store textures)${b.state ? " · " + esc(b.state) : ""}</div>`;
+}
+function badgeBtn(c){
+  if(!c.badges) return "";
+  const busy = S.busy.includes("badge textures") || (S.progress && S.progress["badge textures"]);
+  return `<button class="small ghost" data-act="badges-rebuild" title="${esc(S.game ? closeFirst() : "Rebuild the texture stores with the badges of every car pack that's on (about 30 s per store)")}" ${busy||S.game?"disabled":""}>${busy?'<span class="spin"></span>Rebuilding':"Rebuild badges"}</button>`;
+}
+function carRow(r){   // a car pack in the Custom cars section: real car, the GTA car it replaces, staged builds, fix list
+  const c = (S.updates.cars || {})[r.name] || {}, off = r.group === "off" || r.group === "none";
+  const lost = r.car_kind !== "car-stream" && r.cls === "bad" && carsLost(), noLoader = r.car_kind === "car-stream" && r.cls === "bad";
+  const shares = (c.shares || []).length ? `<div class="meta">${esc(c.host_title)}: ${c.shares.map(s => (s.name === r.name ? "<b>" : "") + esc(s.short) + " (" + esc(s.state || "?") + ")" + (s.name === r.name ? "</b>" : "")).join(" / ")} · only one at a time</div>` : "";
+  const chip = c.staged ? `<span class="chip up" title="${esc(c.staged.path)}">${esc(c.staged.version)} staged</span>` : `<span class="chip ${r.cls}">${esc(r.status)}</span>`;
+  const heldChip = (c.held||[]).map(h => `<span class="chip" title="${esc(h.why)}">${esc(h.version)} held</span>`).join(" ");
+  const fixes = c.fixes || [], notes = fixes.length - (c.open || 0);
+  return `<div class="row mrow ${c.staged?"hl":""} ${off?"isoff":""}">
+      <div class="swcell">${swCell(r)}</div>
+      <div><div class="name">${esc(c.real || r.name)} <span class="car-host">→ ${esc(c.host_title || "?")}</span></div><div class="how">${esc(r.name)}${c.origin ? ` <span class="tag src">${esc(c.origin + (c.source ? " · " + c.source : ""))}</span>` : ""}${c.detail ? ` <span class="tag src" title="Loose streamed models (all LODs) served by the vicerpf_mods loader">${esc(c.detail)}</span>` : ""}</div>${lost ? '<div class="meta bad">⚠ Vodka lost car support: this shows the stock car in game.</div>' : ""}${noLoader ? `<div class="meta bad">⚠ The vicerpf_mods loader is ${esc(c.loader || "off")}: this shows the stock car in game.</div>` : ""}${badgeLine(c)}</div>
+      <div><div class="lbl">On this PC</div>${esc(c.version || r.installed)}${r.state === "off" ? " (off)" : ""}${r.changed ? `<div class="meta">changed ${ago(r.changed)}</div>` : ""}</div>
+      <div><div class="lbl">Replaces</div>${esc(c.host_title || "?")} <span class="meta">(${esc(c.host || "")})</span>${shares}</div>
+      <div>${chip}${heldChip ? " " + heldChip : ""}</div>
+      <div class="acts">${lost ? carsBtn(true) : ""}${badgeBtn(c)}${c.staged ? `<button class="small" data-act="inst-file" data-path="${esc(c.staged.path)}" title="Show what installing the staged ${esc(c.staged.version)} build would change" ${S.instBusy?"disabled":""}>Install ${esc(c.staged.version)}</button>` : ""}${c.renders ? `<button class="small ghost" data-act="car-renders" data-name="${esc(r.name)}" title="Open its renders folder">Renders</button>` : ""}${r.folder ? `<button class="small ghost" data-act="mod-folder" data-name="${esc(r.name)}" title="Open its folder">Folder</button>` : ""}${r.can_uninstall ? `<button class="small ghost danger" data-act="uninstall" data-name="${esc(r.name)}" title="Switch it off and take it off the list (files stay in mod-backups)" ${S.game?"disabled":""}>Uninstall</button>` : ""}</div>
+      ${fixes.length ? `<details class="notes"><summary>${c.open || 0} open fix-list item${c.open === 1 ? "" : "s"}${notes ? ` · ${notes} note${notes > 1 ? "s" : ""}` : ""}</summary><ul class="fixes">${fixes.map(f => `<li>${esc(f.problem)} <span class="st">· ${esc(f.status)}${f.car ? " · " + esc(f.car) : ""}</span></li>`).join("")}</ul></details>` : ""}
+    </div>`;
+}
+function fixList(c){
+  const fixes = c.fixes || [], notes = fixes.length - (c.open || 0);
+  return fixes.length ? `<details class="notes"><summary>${c.open || 0} open fix-list item${c.open === 1 ? "" : "s"}${notes ? ` · ${notes} note${notes > 1 ? "s" : ""}` : ""}</summary><ul class="fixes">${fixes.map(f => `<li>${esc(f.problem)} <span class="st">· ${esc(f.status)}${f.car ? " · " + esc(f.car) : ""}</span></li>`).join("")}</ul></details>` : "";
+}
+function carPick(rs){   // several packs replace one GTA car: pick which one (or the stock car); only one can be on
+  const C = S.updates.cars || {}, c0 = C[rs[0].name] || {}, host = c0.host || "", on = rs.filter(r => r.state === "on");
+  const dis = S.game || S.toggling || rs.some(r => !r.can_toggle && r.car_kind !== "vcs");
+  const dis0 = dis;   // VCS cars are switched in Vice City Studio: their option (and "stock" while one is on) can't be picked here
+  const opt = (r, c) => {
+    const sel = r ? r.state === "on" : !on.length, dis = dis0 || !!(r && r.car_kind === "vcs") || (!r && rs.some(x => x.car_kind === "vcs" && x.state === "on"));
+    const id = "pick-" + host + "-" + (r ? rs.indexOf(r) : "stock");
+    return `<div class="opt ${sel ? "on" : ""} ${dis ? "dis" : ""}" title="${esc(S.game ? closeFirst() : r ? "Use this car for the " + (c0.host_title || host) : "Use the game's own " + (c0.host_title || host))}">
+      <label style="display:flex;gap:10px;cursor:inherit"><input type="radio" id="${esc(id)}" name="pick-${esc(host)}" data-carpick="${esc(host)}" value="${r ? esc(r.name) : ""}" ${sel ? "checked" : ""} ${dis ? "disabled" : ""}>
+      ${r && c.renders ? `<img data-thumb="${esc(r.name)}" alt="">` : `<span class="ph">${r ? "no picture" : "stock car"}</span>`}</label>
+      <div style="min-width:0"><label for="${esc(id)}" class="name" style="cursor:inherit;display:block">${r ? esc(c.real) : "Stock " + esc(c0.host_title || host)}</label>
+        ${r ? `<div class="meta">${esc([c.source, c.detail, c.version && "v" + c.version, r.state === "on" ? "on" : r.state].filter(Boolean).join(" · "))}${c.staged ? ` · <span class="up">${esc(c.staged.version)} staged</span>` : ""}</div>
+              ${c.about ? `<div class="meta">${esc(c.about)}</div>` : ""}${badgeLine(c)}<div class="meta">${esc(r.name)}${c.open ? ` · <span class="up">${c.open} open fix${c.open > 1 ? "es" : ""}</span>` : ""}</div>
+              <div class="acts">${badgeBtn(c)}${c.staged ? `<button class="small" data-act="inst-file" data-path="${esc(c.staged.path)}" ${S.instBusy?"disabled":""}>Install ${esc(c.staged.version)}</button>` : ""}${c.renders ? `<button class="small ghost" data-act="car-renders" data-name="${esc(r.name)}">Renders</button>` : ""}${r.folder ? `<button class="small ghost" data-act="mod-folder" data-name="${esc(r.name)}">Folder</button>` : ""}${r.can_uninstall ? `<button class="small ghost danger" data-act="uninstall" data-name="${esc(r.name)}" ${S.game?"disabled":""}>Uninstall</button>` : ""}</div>${fixList(c)}`
+            : `<div class="meta">The game's own car: every pack for it off</div>`}</div></div>`;
+  };
+  return `<div class="carpick"><div class="top"><span class="car-host">${esc(c0.host_title || host)}</span><span class="meta">(${esc(host)}) · ${rs.length} car packs · only one at a time: pick which</span><span class="grow"></span>
+      ${on.length > 1 ? '<span class="chip bad">more than one on: pick one</span>' : `<span class="chip ${on.length ? "ok" : "watch"}">Now: ${on.length ? esc((C[on[0].name] || {}).short || on[0].name) : "stock"}</span>`}</div>
+    <div class="opts">${opt(null, {})}${rs.map(r => opt(r, C[r.name] || {})).join("")}</div></div>`;
+}
+async function loadThumbs(){
+  S.thumbs = S.thumbs || {};
+  for(const img of document.querySelectorAll("img[data-thumb]")){
+    const n = img.dataset.thumb;
+    if(!(n in S.thumbs)) S.thumbs[n] = await call("car_thumb", n);
+    if(S.thumbs[n]) img.src = S.thumbs[n]; else img.replaceWith(Object.assign(document.createElement("span"), {className: "ph", textContent: "no picture"}));
+  }
+}
+async function chooseCar(host, name){
+  if(S.toggling) return;
+  S.toggling = true; renderModRows();
+  const r = await call("car_choose", host, name || null);
+  S.toggling = false;
+  if(r){ toast(r.msg, r.ok ? "good" : "bad", r.ok ? 5000 : 10000); setUpdates(r.updates); }
+  renderUpdates();
+}
 function presetBar(){
   const P = S.updates.presets || {presets: []}, ps = P.presets || [];
   if(!ps.some(p => p.name === S.preset)) S.preset = P.current || (ps[0] ? ps[0].name : "");
@@ -459,7 +537,7 @@ function modRow(r){
       <div><div class="lbl">${side && r.group === "absent" ? "In " + esc(mainName()) : "On this PC"}</div>${esc(r.installed)}${r.changed ? `<div class="meta">changed ${ago(r.changed)}</div>` : ""}${noteBlock(r.note, r.cls==="bad"?"bad":"")}</div>
       <div><div class="lbl">Newest release</div>${r.url ? `<a href="${esc(r.url)}">${esc(r.title || r.latest)}</a>` : "-"}<div class="meta">${fdate(r.date)}${r.date ? " · "+ago(r.date) : ""}</div>${srcLine(r)}</div>
       <div><span class="chip ${r.cls}">${esc(r.status)}</span></div>
-      <div class="acts">${side && r.can_copy ? `<button class="small" data-act="copy-one" data-name="${esc(r.name)}" title="${esc(S.game ? closeFirst() : `${lName()}'s copy differs from ${mainName()}'s: replace it with ${mainName()}'s`)}" ${locked()}>Copy from ${esc(mainName())}</button>` : ""}${!side && r.car_pack && r.cls === "bad" ? carsBtn(true) : ""}${!side && r.loader && r.cls !== "ok" ? `<button class="small" data-act="loader-update" title="Download the newest vicerpf_mods.dll, check its SHA-256 and put it in (the old one is kept)" ${S.game||S.toggling?"disabled":""}>Update loader</button>` : ""}${!side && r.can_revert ? `<button class="small ghost" data-act="loader-revert" title="Put back the vicerpf_mods.dll the last update replaced" ${S.game||S.toggling?"disabled":""}>Undo update</button>` : ""}${r.folder ? `<button class="small ghost" data-act="mod-folder" data-name="${esc(r.name)}" title="Open its folder">Folder</button>` : ""}${r.can_install && (r.cls === "up" || r.watch_only) ? `<button class="small" data-act="dl-install" data-name="${esc(r.name)}" title="${esc(dlTip)}" ${S.instBusy?"disabled":""}>${r.watch_only ? "Download & install" : "Download update"}${(r.sources||[]).length > 1 ? " ▾" : ""}${r.dl_from ? ` <span class="from">newest: ${esc(r.dl_from)}</span>` : ""}</button>` : ""}${!side && r.can_uninstall ? `<button class="small ghost danger" data-act="uninstall" data-name="${esc(r.name)}" title="Switch it off and take it off the list (files stay in mod-backups)" ${S.game?"disabled":""}>Uninstall</button>` : ""}${r.watch_only ? `<button class="small ghost" data-act="unwatch" data-name="${esc(r.name)}" title="Take it off the list">Remove</button>` : ""}</div>
+      <div class="acts">${side && r.can_copy ? `<button class="small" data-act="copy-one" data-name="${esc(r.name)}" title="${esc(S.game ? closeFirst() : `${lName()}'s copy differs from ${mainName()}'s: replace it with ${mainName()}'s`)}" ${locked()}>Copy from ${esc(mainName())}</button>` : ""}${!side && r.car_pack && r.cls === "bad" ? carsBtn(true) : ""}${!side && r.loader && r.cls === "up" ? `<button class="small" data-act="loader-update" title="Download the newest vicerpf_mods.dll, check its SHA-256 and put it in (the old one is kept)" ${S.game||S.toggling?"disabled":""}>Update loader</button>` : ""}${!side && r.can_revert ? `<button class="small ghost" data-act="loader-revert" title="Put back the vicerpf_mods.dll the last update replaced" ${S.game||S.toggling?"disabled":""}>Undo update</button>` : ""}${r.folder ? `<button class="small ghost" data-act="mod-folder" data-name="${esc(r.name)}" title="Open its folder">Folder</button>` : ""}${r.can_install && (r.cls === "up" || r.watch_only) ? `<button class="small" data-act="dl-install" data-name="${esc(r.name)}" title="${esc(dlTip)}" ${S.instBusy?"disabled":""}>${r.watch_only ? "Download & install" : "Download update"}${(r.sources||[]).length > 1 ? " ▾" : ""}${r.dl_from ? ` <span class="from">newest: ${esc(r.dl_from)}</span>` : ""}</button>` : ""}${!side && r.can_uninstall ? `<button class="small ghost danger" data-act="uninstall" data-name="${esc(r.name)}" title="Switch it off and take it off the list (files stay in mod-backups)" ${S.game?"disabled":""}>Uninstall</button>` : ""}${r.watch_only ? `<button class="small ghost" data-act="unwatch" data-name="${esc(r.name)}" title="Take it off the list">Remove</button>` : ""}</div>
       ${r.notes ? `<details class="notes"><summary>Release notes</summary><pre>${esc(r.notes)}</pre></details>` : ""}
     </div>`;
 }
@@ -492,13 +570,32 @@ function renderUpdates(){
 function renderModRows(){
   const list = $("#mmList"); if(!list || !S.updates) return;
   const q = S.mq.toLowerCase().split(/\s+/).filter(Boolean);
-  const rows = rowsNow().filter(r => (!S.onlyUps || r.cls === "up") && q.every(w => (r.name+" "+r.how+" "+r.installed).toLowerCase().includes(w)));
+  const C = S.updates.cars || {}, car = r => C[r.name] || {};
+  const side = isSide(), rows = rowsNow().filter(r => (!S.onlyUps || r.cls === "up" || car(r).staged) && q.every(w => (r.name+" "+r.how+" "+r.installed+" "+(car(r).real||"")+" "+(car(r).host_title||"")).toLowerCase().includes(w)));
+  const cars = side ? [] : rows.filter(r => r.car_pack).sort((a,b) => (car(a).host_title||a.name).localeCompare(car(b).host_title||b.name) || a.name.localeCompare(b.name));
   let h = "";
   for(const [g, label] of groupsNow()){
-    const xs = sortRows(rows.filter(r => r.group === g)); if(!xs.length) continue;
-    h += `<div class="ghead">${esc(label)}<span class="n">${xs.length}</span></div><div class="list">${xs.map(modRow).join("")}</div>`;
+    const xs = sortRows(rows.filter(r => r.group === g && (side || !r.car_pack)));
+    if(xs.length) h += `<div class="ghead">${esc(label)}<span class="n">${xs.length}</span></div><div class="list">${xs.map(modRow).join("")}</div>`;
+    if(g === "on" && cars.length){
+      const nOn = cars.filter(r => r.state === "on").length;
+      h += `<div class="ghead fold ${S.carsShut?"shut":""}" data-act="cars-fold" title="Show or hide">Custom cars<span class="n">${cars.length} · ${nOn} on</span></div>`
+        + (S.carsShut ? "" : `<div class="note" style="margin:-4px 2px 8px">Sorted by the GTA car each one replaces. Car packs need Vodka's car-pack support (an Orion patch to Vodka: a Vodka update removes it, and Orion says so); full-detail packs need the vicerpf_mods loader on. <button class="small ghost" data-act="cars-check" title="Check every installed full-detail pack's model files against the game's 64 KB rule (a crash cause); changes nothing">Check car files</button></div><div class="list">${carItems(cars)}</div>`);
+    }
   }
   list.innerHTML = h || '<div class="empty">Nothing matches.</div>';
+  loadThumbs();
+}
+function carItems(cars){   // one row per car pack; packs that share a GTA car become one chooser
+  const C = S.updates.cars || {}, by = {}, out = [];
+  for(const r of cars){ const k = (C[r.name] || {}).host || r.name; (by[k] = by[k] || []).push(r); }
+  for(const r of cars){
+    const k = (C[r.name] || {}).host || r.name, g = by[k];
+    if(!g) continue;
+    delete by[k];
+    out.push(g.length > 1 ? carPick(g) : carRow(g[0]));
+  }
+  return out.join("");
 }
 async function toggleMod(name, on, input){
   if(S.toggling) return;
@@ -729,8 +826,8 @@ async function saveFolder(key, value){
   if(r){ toast(r.msg, r.ok ? (r.state === "warn" ? "warn" : "good") : "bad", r.ok ? 4000 : 8000); applyFolders(r); }
 }
 function keyRow(key, label, about, env){
-  const set = S.settings[key + "_set"];
-  return `<div class="setting"><div class="txt"><b>${esc(label)}</b> <span class="tag ${set || env ? "trk" : "src"}">${env ? "from environment" : set ? "saved" : "not set"}</span><div>${esc(about)}</div>
+  const set = S.settings[key + "_set"], comp = S.settings[key + "_companion"];
+  return `<div class="setting"><div class="txt"><b>${esc(label)}</b> <span class="tag ${set || env || comp ? "trk" : "src"}">${env ? "from environment" : set ? "saved" : comp ? "from Security Companion" : "not set"}</span><div>${esc(about)}</div>
     <div class="fpath"><input type="password" id="key-${key}" placeholder="${set ? "Saved (hidden): paste a new one to replace it" : "Paste it here"}" autocomplete="off" spellcheck="false">
       <button class="small" data-act="key-save" data-key="${key}">Save</button>${set ? `<button class="small ghost danger" data-act="key-clear" data-key="${key}">Remove</button>` : ""}</div></div></div>`;
 }
@@ -864,6 +961,10 @@ async function act(b){
       renderUpdates(); return;
     }
     case "mod-folder": { const r = await call("open_folder", d.name); if(r && !r.ok) toast(r.msg, "bad"); return; }
+    case "car-renders": { const r = await call("car_renders", d.name); if(r && !r.ok) toast(r.msg, "bad"); return; }
+    case "cars-check": { toast("Checking the car packs' model files...", "info"); const r = await call("car_files_check"); if(r) toast(r.msg, r.ok ? "info" : "bad", 12000); return; }
+    case "badges-rebuild": { const r = await call("badges_rebuild"); if(r) toast(r.msg, r.ok ? "info" : "bad", 6000); return; }
+    case "cars-fold": S.carsShut = !S.carsShut; localStorage.setItem("carsShut", S.carsShut ? "1" : "0"); return renderModRows();
     case "preset-apply": {
       const P = (S.updates && S.updates.presets) || {presets: []}, p = P.presets.find(x => x.name === S.preset); if(!p || S.toggling) return;
       const on = new Set(S.updates.rows.filter(r => r.state === "on").map(r => r.name));
@@ -1048,6 +1149,7 @@ document.addEventListener("change", e => {
   if(e.target.id === "mmPreset"){ S.preset = e.target.value; renderUpdates(); }
   if(e.target.dataset && e.target.dataset.folder !== undefined){ saveFolder(e.target.dataset.folder, e.target.value.trim()); return; }
   if(e.target.dataset && e.target.dataset.source){ call("set_setting", "sources", {[e.target.dataset.source]: e.target.checked}).then(r => { if(r && r.settings){ S.settings = r.settings; toast("Saved.", "good", 1800); } }); return; }
+  if(e.target.dataset && e.target.dataset.carpick !== undefined){ chooseCar(e.target.dataset.carpick, e.target.value); return; }
   if(e.target.dataset && e.target.dataset.toggle){ toggleMod(e.target.dataset.toggle, e.target.checked, e.target); }
 });
 document.addEventListener("keydown", e => {
@@ -1086,6 +1188,7 @@ async function poll(){
     if(ev.kind === "warn" && /lost car support/.test(ev.msg)){ carsWarn(ev.msg); continue; }
     toast(ev.msg, ev.kind === "info" ? "info" : ev.kind, ev.kind === "info" ? 3000 : 9000);
     if((/Game (started|closed)/.test(ev.msg) || launchers().some(l => ev.msg.startsWith(l.name + " started") || ev.msg.startsWith(l.name + " closed")))){ S.ach = await call("ach") || S.ach; renderAch(); setUpdates(await call("manager")); renderUpdates(); }
+    if(/^Badge textures:/.test(ev.msg)){ setUpdates(await call("manager")); renderUpdates(); }   // the cars' Badges lines
   }
   if(p.links) S.links = (S.links || []).concat(p.links);   // gta6-mods.fr's Install with 6Mods button
   if(S.links && S.links.length && !S.instBusy){
@@ -1133,6 +1236,19 @@ function autoCheck(opening){
   if(hoursOld(S.runners && S.runners.checked) > rh) refresh("runners", true);
 }
 window.addEventListener("pywebviewready", init);
+// hover a car picture: show it big next to the pointer
+(function(){
+  const big = document.createElement("img"); big.id = "bigpic"; big.alt = ""; document.body.appendChild(big);
+  const place = e => { const w = big.offsetWidth || 640, h = big.offsetHeight || 360;
+    let x = e.clientX + 18, y = e.clientY + 18;
+    if(x + w > innerWidth - 8) x = Math.max(8, e.clientX - w - 18);
+    if(y + h > innerHeight - 8) y = Math.max(8, innerHeight - h - 8);
+    big.style.left = x + "px"; big.style.top = y + "px"; };
+  document.addEventListener("mouseover", e => { const t = e.target; if(t.matches && t.matches("img[data-thumb]") && t.src){ big.src = t.src; big.style.display = "block"; place(e); } });
+  document.addEventListener("mousemove", e => { if(big.style.display === "block") place(e); });
+  document.addEventListener("mouseout", e => { if(e.target.matches && e.target.matches("img[data-thumb]")) big.style.display = "none"; });
+})();
+
 </script>
 </body>
 </html>

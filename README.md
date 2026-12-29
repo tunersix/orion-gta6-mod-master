@@ -45,6 +45,9 @@ when they update, installs new ones after a safety check, and switches them on a
   other mod. They need a small patch to the Vodka runner, which Orion can re-apply and rebuild after a Vodka
   update ("Restore car support"), and Orion warns you when an update dropped it. See
   [patches/README.md](patches/README.md).
+- **Custom cars**: car packs have their own section, with pictures and a picker when several replace the same car. Full-detail
+  packs (loose models read by the vicerpf_mods loader), their badge textures, Vice City Studio's cars, the names in Real Car
+  Names and Kerosene's spawner pictures all follow what's on. Orion checks car models for a known crash cause.
 - **vicerpf_mods loader**: watch `https://github.com/0x000NULL/vicerpf-modloader` and Orion shows which version you
   have, updates it in place (checked against the release's SHA-256) and can undo the update.
 - **Vodka's file cache**: when a mod that patches the game's files as they are read goes on, off or in, Orion moves
@@ -62,6 +65,8 @@ when they update, installs new ones after a safety check, and switches them on a
   WebView2 runtime (already on Windows 11 and on up-to-date Windows 10).
 - Microsoft Defender (built into Windows) for the safety check.
 - Optional: [7-Zip](https://www.7-zip.org/) for `.7z` / `.rar` mods.
+- Optional, for badge textures and Kerosene pictures: [vicerpf](https://github.com/0x000NULL/vicerpf) 0.5.0's `vicerpf.exe` in the
+  `tools` folder next to `tracked.json`.
 - Optional, only for **Restore car support**: Git, Rust (rustup / cargo) and Vodka's source folder.
 
 ## Install and run
@@ -94,6 +99,10 @@ py -3 gta6tools.py updates         & rem check your mods (writes reports\updates
 py -3 gta6tools.py newmods         & rem look for new gameplay mods
 py -3 gta6tools.py watch https://github.com/owner/mod
 py -3 gta6tools.py achievements fix
+py -3 gta6tools.py cars-check      & rem check car models for the known crash cause (--fix pads them)
+py -3 gta6tools.py badges          & rem the car packs' badge textures (badges rebuild)
+py -3 gta6tools.py combo           & rem Real Car Logos + s21 cars together, see combined-patches
+py -3 car_mods_switch.py off       & rem every car mod off, "on" puts them back
 py -3 gta6tools.py dstorage        & rem does Vodka's file cache match the patch mods that are on
 ```
 

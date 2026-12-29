@@ -1,3 +1,5 @@
 # The window. Everything else is the Python standard library.
 # pywebview pulls in pythonnet, clr_loader, cffi, pycparser, proxy_tools, bottle and typing_extensions on Windows.
 pywebview==6.2.1
+# Pictures: the cars in Custom cars, badge textures and Kerosene's spawner previews.
+Pillow>=10
