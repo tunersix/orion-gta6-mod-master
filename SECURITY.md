@@ -22,9 +22,11 @@ does and how to report a problem.
    - **Scripts and file names**: install scripts, Luau scripts, disguised double extensions, right-to-left tricks.
    - Verdict: **safe** (nothing found), **caution** (read the reasons first), **danger** (install refused unless
      you confirm explicitly; a dangerous file Orion downloaded itself is deleted).
-3. **Plan.** You see every file and where it goes. Mods that need their own installer, game-archive mods and
-   framework updates are refused with an explanation instead of guessed at. A mod's own install script is never
-   run; if it only copies files (and maybe flips a setting in `vise.ini`), Orion does that itself.
+   - **Loader conflicts** (`hookscan.py`): the DLLs are compared, by their bytes only, with the loaders you have on. If
+     one would stop another from working, Orion says which and asks again before installing.
+3. **Plan.** You see every file and where it goes. Mods that only come as an installer, game-archive mods and
+   framework updates are refused with an explanation instead of guessed at. A mod's own installer or script is
+   never run (it's left out, and the preview says so); if it only copies files (and maybe flips a setting in `vise.ini`), Orion does that itself.
 4. **Install.** Files are copied into your backups folder first, then moved into place. Every change is logged in
    `state\toggles\history.log`, replaced files are kept, and any failure puts everything back.
 
@@ -40,7 +42,10 @@ Only install mods from authors you trust.
   and `HKEY_CURRENT_USER\Software\Classes\gta6mods` / `sixmods` for "Install with 6Mods" links. Turning the setting
   off removes them again (only if they still point at Orion).
 - **Downloads** come only over HTTPS, from github.com / git.gtahub.st (release files) or, through the 6Mods link
-  flow, gta6-mods.fr, and are capped at 1 GB.
+  flow, gta6-mods.fr and its own file storage (one fixed host, only as the end of a redirect), and are capped at 1 GB.
+- **The vicerpf_mods loader**, only when you press Update loader: the DLL from its GitHub release has to match the
+  release's SHA-256 and pass the safety check, and the old one is kept.
+- **Vodka's `cache\dstorage`** is renamed when read-time patch mods change; one older copy is kept, older ones are deleted.
 - **Restore car support** runs `git` and `cargo` on your local Vodka source, builds into Orion's own folder, puts
   the source back as it was, and keeps your previous `vodka.exe`.
 

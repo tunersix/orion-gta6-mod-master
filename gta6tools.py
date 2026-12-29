@@ -10,6 +10,8 @@ The desktop app, Orion (app\\Orion.pyw), uses these functions; they also work fr
   py gta6tools.py watch <link>      add a mod's GitHub or GTAHub page to the update checker
   py gta6tools.py unwatch <name>    take a watch-only mod off the list
   py gta6tools.py vise-fix          re-apply the VISE car-hook fix (keeps SixM car spawns working)
+  py gta6tools.py dstorage          show whether Vodka's file cache matches the read-time patch mods that are on
+  py gta6tools.py dstorage sync     ...and move it aside if it doesn't (game closed)
   py gta6tools.py paths             show the configured folders and whether they look right
   py gta6tools.py paths detect      fill in the folders that can be found automatically
   py gta6tools.py paths set <key> <folder>   set one folder (keys: see "paths")
@@ -20,13 +22,18 @@ folder the ORION_HOME environment variable names.
 import ctypes
 import ctypes.wintypes as wt
 import datetime as dt
+import email.message
+import hashlib
 import html
+import io
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -97,7 +104,11 @@ def _p(progress, msg):
 def short_err(e):
     s = str(e)
     if isinstance(e, urllib.error.HTTPError):
-        s = "HTTP %s" % e.code + (" (GitHub's hourly limit; try again later)" if e.code in (403, 429) else "")
+        s = "HTTP %s" % e.code + (
+            " (GitHub's hourly limit; try again later)" if e.code in (403, 429) and "api.github.com" in (e.filename or "") else
+            " (the site turned it away; try again later)" if e.code in (403, 429) else
+            " (that page is gone)" if e.code in (404, 410) else " (taken down)" if e.code == 451 else
+            " (the site is having trouble; try again later)" if e.code >= 500 else "")
     return s[:160]
 
 
@@ -184,14 +195,47 @@ def http_get(url, accept="application/vnd.github+json"):
     # Python's certificate check trips on some newer certificate chains (GTAHub's); Windows' own
     # curl.exe verifies with the Windows certificate store instead. Still a full certificate check.
     curl = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
-    cmd = [curl, "-sS", "-f", "-L", "--max-time", "25"]
+    fd, hdr = tempfile.mkstemp(prefix="http-", suffix=".headers", dir=STATE)
+    os.close(fd)
+    cmd = [curl, "-sS", "-L", "--max-time", "25", "-D", hdr]
     for k, v in headers.items():
         if k != "Authorization":   # never put the token on a command line (other programs can read those)
             cmd += ["-H", "%s: %s" % (k, v)]
-    out = subprocess.run(cmd + [url], capture_output=True, timeout=40, creationflags=NO_WINDOW)
+    stdin = None
+    if headers.get("Authorization"):   # curl reads it from its standard input instead
+        cmd += ["--config", "-"]
+        stdin = ('header = "Authorization: %s"\n' % headers["Authorization"].replace("\\", "").replace('"', "")).encode("utf-8")
+    try:
+        out = subprocess.run(cmd + [url], input=stdin, capture_output=True, timeout=40, creationflags=NO_WINDOW)
+        with open(hdr, encoding="latin-1") as f:
+            lines = f.read().splitlines()
+    finally:
+        try:
+            os.remove(hdr)
+        except OSError:
+            pass
     if out.returncode != 0:
         raise urllib.error.URLError("curl: " + out.stderr.decode("utf-8", "replace").strip())
-    return out.stdout.decode("utf-8", "replace")
+    code, got = 0, email.message.Message()
+    for line in lines:   # a redirect writes one block of headers per answer: the last one counts
+        m = re.match(r"HTTP/[\d.]+\s+(\d{3})", line)
+        if m:
+            code, got = int(m.group(1)), email.message.Message()
+        elif ":" in line:
+            k, v = line.split(":", 1)
+            got[k.strip()] = v.strip()
+    _note_rate(url, got)
+    if code == 304 and cacheable and hit:   # "not changed" comes without a body: the saved answer is the answer
+        return hit[1]
+    if not 200 <= code < 300:   # callers look at .code (404, 451, 403...), as with Python's own errors
+        raise urllib.error.HTTPError(url, code, "from curl", got, io.BytesIO(out.stdout))
+    body = out.stdout.decode("utf-8", "replace")
+    if cacheable and got.get("ETag"):
+        with _etag_lock:
+            c = _etag_cache()
+            c[url] = [got["ETag"], body]
+            save_json(GH_ETAGS, c)
+    return body
 
 
 def get_json(url):
@@ -256,14 +300,17 @@ def process_names():
     return names
 
 
+RUNNER_EXES = ("vodka.exe", "vodka-continued.exe", "tequila.exe", "tequila-native.exe", "darner.exe")   # every program name that means "the game is running"
+
+
 def game_running():
     names = process_names()
     if names is not None:
-        return "vodka.exe" in names
+        return any(r in names for r in RUNNER_EXES)
     try:
-        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq vodka.exe", "/NH"], capture_output=True,
+        out = subprocess.run(["tasklist", "/NH"], capture_output=True,
                              text=True, timeout=15, creationflags=NO_WINDOW).stdout
-        return "vodka.exe" in out.lower()
+        return any(r in out.lower() for r in RUNNER_EXES)
     except Exception:
         return False
 
@@ -428,7 +475,7 @@ def _vm6_releases(path):
     title = re.split(r"\s+[\u2013\u2014-]\s+GTA VI", title)[0].strip()
     notes = html.unescape(pick(r'<meta name="description" content="([^"]+)"', t) or "")
     return [{"tag": ver or (date or "?")[:10], "title": ("%s %s" % (title, ver)) if ver else title, "url": page,
-             "date": date, "prerelease": False, "notes": notes}]
+             "date": date, "prerelease": False, "notes": notes, "repos": repo_links(t)}]
 
 
 def _lc_ld(t):
@@ -445,20 +492,22 @@ def _lc_ld(t):
 def _lc_releases(path):
     """libertycity.net: the file page's name (which carries the version) and its date, as one release."""
     page = "%s/files/gta-6/%s.html" % (LC, path)
-    app = next((x for x in _lc_ld(http_get(page, accept="text/html")) if x.get("@type") == "SoftwareApplication"), None)
+    t = http_get(page, accept="text/html")
+    app = next((x for x in _lc_ld(t) if x.get("@type") == "SoftwareApplication"), None)
     if not app:
         return []
     name = app.get("name") or path
     ver = pick(r"(?i)\bv?(\d+(?:\.\d+)+[a-z]?)\s*$", name)
     date = app.get("dateModified") or app.get("datePublished")
     return [{"tag": ver or (date or "?")[:10], "title": name, "url": page, "date": date, "prerelease": False,
-             "notes": html_to_text(app.get("description") or "")}]
+             "notes": html_to_text(app.get("description") or ""), "repos": repo_links(t)}]
 
 
 def _gta6fr_releases(slug):
     """gta6-mods.fr has no releases: the mod page's "Version" and "Updated" lines, and its newest changelog entry."""
     page = "%s/en/%s/" % (GTA6FR, slug)
-    text = html_to_text(http_get(page, accept="text/html"))
+    raw = http_get(page, accept="text/html")
+    text = html_to_text(raw)
     ver = pick(r"\bVersion\s+([0-9][0-9A-Za-z.\-]*)", text)
     date = pick(r"\bUpdated\s+(\d{4}-\d{2}-\d{2})", text) or pick(r"\bPublished\s+(\d{4}-\d{2}-\d{2})", text)
     title = slug.replace("-", " ").title()
@@ -474,7 +523,7 @@ def _gta6fr_releases(slug):
         i = text.rfind(ver + " ")
         notes = text[i:i + 600] if i >= 0 else ""
     return [{"tag": ver or (date or "?"), "title": ("%s %s" % (title, ver)) if ver else title, "url": page,
-             "date": date, "prerelease": False, "notes": notes}]
+             "date": date, "prerelease": False, "notes": notes, "repos": repo_links(raw)}]
 
 
 def _rss_releases(base, repo):
@@ -560,6 +609,242 @@ def latest_release(source):
     return next((r for r in rels if not r["prerelease"]), rels[0])
 
 
+# ---------------------------------------------------------------- one mod on several sites
+# A tracked mod's "source" is its main page. "extra_sources" lists the same mod on other sites, e.g.
+#   "source": {"gta6modsfr": "mod-slug"}, "extra_sources": [{"github": "owner/repo"}]
+# The update check reads every one of them; Download uses whichever has the newest version, and a direct
+# download (GitHub, GTAHub, Forgejo) wins a tie over a site that has to be opened in the browser.
+
+SITE_KEYS = ("github", "gtahub", "forgejo", "gta6modsfr", "vicemods6", "libertycity")
+DIRECT_SITES = ("github", "gtahub", "forgejo")
+SITE_LABEL = {"github": "GitHub", "gtahub": "GTAHub", "forgejo": "Forgejo", "gta6modsfr": "gta6-mods.fr",
+              "vicemods6": "vicemods6", "libertycity": "libertycity.net"}
+
+
+def src_site(source):
+    """github / gtahub / ... : which site a source dict points at (None for {})."""
+    return next((k for k in SITE_KEYS if isinstance(source, dict) and source.get(k)), None)
+
+
+def src_label(source):
+    return SITE_LABEL.get(src_site(source), "?")
+
+
+def is_direct(source):
+    return src_site(source) in DIRECT_SITES
+
+
+def site_key(source):
+    """'github:owner/repo', 'gta6modsfr:slug'...: the same keys the New mods search uses."""
+    k = src_site(source)
+    return "%s:%s" % (k, source[k].lower()) if k else None
+
+
+def mod_sources(m):
+    """Every source of a tracked mod: its main one first, then extra_sources (duplicates dropped)."""
+    out, seen = [], set()
+    for s in [(m or {}).get("source") or {}] + list((m or {}).get("extra_sources") or []):
+        k = site_key(s)
+        if k and k + "#" + (s.get("asset") or "").lower() not in seen:
+            seen.add(k + "#" + (s.get("asset") or "").lower())
+            out.append(s)
+    return out
+
+
+def source_from_key(key, full_name=None):
+    """A New-mods key back into a source dict ('gta6modsfr:slug' -> {'gta6modsfr': 'slug'})."""
+    site, _, rest = (key or "").partition(":")
+    return {site: full_name or rest} if site in SITE_KEYS and rest else None
+
+
+_VTOKEN = re.compile(r"(?:^|(?<=[^A-Za-z0-9]))v?(\d+(?:[._-]\d+)*)", re.I)
+_VDATE = re.compile(r"^(20\d\d)[._-]?(0[1-9]|1[0-2])[._-]?(0[1-9]|[12]\d|3[01])$")
+_VPRE = re.compile(r"^[._-]?(alpha|beta|preview|pre|rc|a|b)(?![a-z])[._-]?(\d*)", re.I)
+_PRE_RANK = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "pre": 1, "preview": 1, "rc": 2}
+
+
+def ver_key(v):
+    """('ver', (1, 3), pre, rest) for v1.3, 1.3.0, 1-3 or s21carloader-v1.3 (the 21 inside a word isn't a version);
+    pre is (rank, n) for -alpha/-beta/-rc.N, rest the numbers after it (build 5). ('date', '2026-12-20') for
+    2026-12-20, 2026.12.20 or 20261220. None when there's no number."""
+    s = v or ""
+    for mt in _VTOKEN.finditer(s):
+        tok = mt.group(1)
+        d = _VDATE.match(tok)
+        if d:
+            return ("date", "-".join(d.groups()))
+        n = [int(x) for x in re.split(r"[._-]", tok)]
+        while len(n) > 1 and n[-1] == 0:
+            n.pop()
+        after = s[mt.end():]
+        pm = _VPRE.match(after)
+        pre = (_PRE_RANK[pm.group(1).lower()], int(pm.group(2) or 0)) if pm else None
+        rest = nums(after[pm.end():] if pm else after)
+        return ("ver", tuple(n), pre, rest)
+    return None
+
+
+def ver_label(v):
+    """The version part of a tag, for showing: s21carloader-v1.3 -> 1.3, v0.2.0-rc.25 -> 0.2.0-rc.25."""
+    s = v or ""
+    mt = _VTOKEN.search(s)
+    if not mt:
+        return s
+    pm = _VPRE.match(s[mt.end():])
+    return mt.group(1) + (pm.group(0) if pm else "")
+
+
+def _cmp(a, b):
+    return (a > b) - (a < b)
+
+
+def ver_cmp(a, b):
+    """1 if version a is newer than b, -1 if older, 0 if the same; None when they can't be compared
+    (a version against a date, or no number at all). 0.7.44-beta and 0.7.44 count as the same (a site often
+    drops the label), but rc.25 < rc.26 when both carry one; numbers after it (build 5 / build 6) count too."""
+    ka, kb = ver_key(a), ver_key(b)
+    if not (ka and kb and ka[0] == kb[0]):
+        return None
+    if ka[0] == "date":
+        return _cmp(ka[1], kb[1])
+    c = _cmp(ka[1], kb[1])
+    if not c and ka[2] and kb[2]:
+        c = _cmp(ka[2], kb[2])
+    if not c and ka[3] and kb[3]:
+        c = _cmp(ka[3], kb[3])
+    return c
+
+
+def _found_cmp(a, b):
+    """Two sources' newest releases: by version, else (a version against an upload date) by release day."""
+    c = ver_cmp(a.get("latest"), b.get("latest"))
+    if c is None:
+        da, db = (a.get("date") or "")[:10], (b.get("date") or "")[:10]
+        c = _cmp(da, db) if da and db else 0
+    return c
+
+
+def best_found(found):
+    """Index of the source with the newest release (a direct download wins a tie, then the main source), or None."""
+    best = None
+    for i, f in enumerate(found):
+        if f.get("err") or not f.get("latest"):
+            continue
+        if best is None:
+            best = i
+            continue
+        c = _found_cmp(f, found[best])
+        if c > 0 or (c == 0 and f.get("direct") and not found[best].get("direct")):
+            best = i
+    return best
+
+
+def release_info(source, regex=None):
+    """(release, summary) of one source's newest release; summary carries the error instead when it can't be read."""
+    try:
+        rel, err = latest_release(source), ""
+    except Exception as e:  # network or site trouble: report, keep going
+        rel, err = None, "could not check: " + short_err(e)
+    latest_v = None
+    if rel:
+        latest_v = (pick(regex, rel["tag"] + " " + rel["title"]) if regex else None) or rel["tag"]
+    return rel, {"site": src_label(source), "key": site_key(source), "page": repo_page(source), "direct": is_direct(source),
+                 "latest": latest_v, "ver": ver_label(latest_v) if latest_v else None, "title": rel["title"] if rel else "", "url": rel["url"] if rel else "",
+                 "date": rel["date"] if rel else None, "notes": rel["notes"] if rel else "", "err": err}
+
+
+def pick_source(sources, regex=None, progress=None):
+    """Look up every source now and return {"source", "from", "found"} for the newest one (None if none answered)."""
+    found = []
+    for i, s in enumerate(sources):
+        _p(progress, "Checking %s..." % src_label(s))
+        found.append(release_info(s, regex if i == 0 else s.get("latest_regex"))[1])
+    b = best_found(found)
+    if b is None:
+        return None
+    return {"source": sources[b], "from": "%s (%s)" % (found[b]["site"], found[b]["ver"]), "found": found}
+
+
+# ---- a browser-only site's page that links the mod's own GitHub / GTAHub repo
+_REPO_LINK = re.compile(r"https?://(?:www\.)?(github\.com|git\.gtahub\.st)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+_NOT_OWNERS = {"orgs", "sponsors", "settings", "topics", "marketplace", "features", "login", "apps", "user-attachments",
+               "about", "pricing", "explore", "search", "notifications", "collections", "assets", "api"}
+
+
+def repo_links(page_html):
+    """The GitHub / GTAHub repos a mod page links to, as source dicts (in page order)."""
+    out, seen = [], set()
+    for host, owner, repo in _REPO_LINK.findall(page_html or ""):
+        repo = re.sub(r"\.git$", "", repo).rstrip(".")
+        if owner.lower() in _NOT_OWNERS or not repo:
+            continue
+        s = {"github" if host == "github.com" else "gtahub": "%s/%s" % (owner, repo)}
+        if site_key(s) not in seen:
+            seen.add(site_key(s))
+            out.append(s)
+    return out
+
+
+def _mod_key(x):
+    """A mod name boiled down for matching across sites (s21's CarLoader = s21carloader)."""
+    return _same_mod_name(re.sub(r"(?i)['\u2019]s\b", "", html.unescape(x or "")))
+
+
+def _names_match(a, b):
+    a, b = _mod_key(a), _mod_key(b)
+    if len(a) < 5 or len(b) < 5:
+        return False
+    return a == b or ((a.startswith(b) or b.startswith(a)) and min(len(a), len(b)) / max(len(a), len(b)) >= 0.6)
+
+
+def app_log(msg):
+    """A line in Orion's app.log (state\\app.log), the same file the app writes."""
+    try:
+        with open(os.path.join(STATE, "app.log"), "a", encoding="utf-8") as f:
+            f.write("%s  %s\n" % (dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except OSError:
+        pass
+
+
+def _discover_repo(m, rel, page_source):
+    """A tracked mod with only browser-only sources whose page links a repo with the mod's own name and
+    downloadable releases: that repo becomes an extra source (in tracked.json and app.log). Returns it or None."""
+    have = {site_key(s) for s in mod_sources(m)}
+    names = [m["name"], rel.get("title", "").rsplit(" ", 1)[0] if rel.get("tag") and rel.get("title", "").endswith(rel["tag"]) else rel.get("title", ""),
+             (page_source.get(src_site(page_source)) or "").rsplit("/", 1)[-1]]
+    try:
+        others = {site_key(s) for e in load_tracked()["mods"] if e["name"] != m["name"] for s in mod_sources(e)}
+    except Exception:
+        others = set()
+    for cand in rel.get("repos") or []:
+        k = site_key(cand)
+        if k in have or k in others:  # already one of its sources, or another tracked mod (a requirement it links to)
+            continue
+        if not any(_names_match(cand[src_site(cand)].split("/", 1)[1], n) for n in names if n):
+            continue
+        if not source_on(src_site(cand)):
+            continue
+        try:
+            got = _release_with_assets(cand)
+        except Exception:
+            continue
+        if not got or not _pick_asset(got.get("assets") or []):
+            continue  # no release with a Windows download: nothing to gain
+        with FILE_LOCK:
+            data = load_json(TRACKED, None)  # read again, as it is on disk: others may have changed the list since
+            e = next((x for x in (data or {}).get("mods", []) if x.get("name") == m["name"]), None)
+            if not e or k in {site_key(s) for s in mod_sources(e)}:
+                return None
+            new = dict(cand, via="linked on its %s page" % src_label(page_source))
+            e.setdefault("extra_sources", []).append(new)
+            save_json(TRACKED, data)
+        m.setdefault("extra_sources", []).append(new)
+        app_log("%s: added %s %s as a second source (linked on its %s page; newest release %s)"
+                % (m["name"], src_label(cand), cand[src_site(cand)], src_label(page_source), got.get("tag")))
+        return new
+    return None
+
+
 # ---------------------------------------------------------------- tracked mods
 
 def load_tracked():
@@ -616,6 +901,9 @@ PATH_FIELDS = {
     "mod_backups": ("Backups folder", "Where installed mods are kept while they're off, and old versions after an update.", "dir"),
     "runner_source": ("Runner source folder", "Optional: Vodka's source (Cargo.toml, .git). Only for Restore car support; "
                                                "found next to the runner folder when it's a launcher build.", "dir"),
+    "tequila": ("Tequila folder", "Optional: a second launcher beside the runner above. The folder with tequila.exe; "
+                                  "found by itself in the usual places. My mods then has a view for each launcher.", "dir"),
+    "darner": ("Darner folder", "Optional: the same for Darner, the folder with darner.exe.", "dir"),
     "americas_exe": ("Americas Launcher", "Optional: AmericasLauncher.exe, for the header's Open Americas Launcher button.", "file"),
 }
 _downloads_cache = []
@@ -668,6 +956,8 @@ def check_path(key, value):
         exes = [f for f in os.listdir(v) if f.lower().endswith(".exe")][:3]
         return "warn", ("vodka.exe isn't here (found %s). Game-running checks and car support look for vodka.exe." % ", ".join(exes)
                         if exes else "No vodka.exe here. Pick the folder that has it (a launcher build's target\\release).")
+    if key in ("tequila", "darner"):
+        return ("ok", key + ".exe found.") if has(key + ".exe") else ("bad", key + ".exe isn't in this folder.")
     if key == "achievements_dir":
         return ("ok", "progress.txt found.") if has("progress.txt") else \
             ("warn", "No progress.txt yet: it appears once the game has run with the achievements mod.")
@@ -857,6 +1147,14 @@ def installed_version(spec, paths):
         return v, "%s (%s)" % (v, state), note
     if kind == "sixm":  # the build is found by the DLL's hash: SixM no longer writes it in its log
         return _sixm_version(spec, paths)
+    if kind == "sha256_known":  # a DLL with no version inside (vicerpf_mods.dll): its SHA-256 looked up in "known"
+        p = expand(spec["path"], paths)
+        if not os.path.exists(p) and os.path.exists(p + OFF):
+            p += OFF
+        if not os.path.exists(p):
+            return None, "not found", p
+        v = (spec.get("known") or {}).get(_sha256(p))
+        return (v, v, "") if v else (None, "?", "this file matches no release Orion knows")
     return None, "?", "unknown installed type " + kind
 
 
@@ -864,7 +1162,6 @@ SIXM_BUILDS = os.path.join(STATE, "sixm-builds.json")
 
 
 def _sha256(path):
-    import hashlib
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -919,19 +1216,38 @@ def _sixm_version(spec, paths):
     return v, spec.get("label", "{}").format(v), note
 
 
-def _remote(m):
-    """The newest release of one tracked mod, as the cache keeps it."""
-    if not m.get("source"):  # installed from a file with no project link
+def _remote(m, discover=True):
+    """The newest release of one tracked mod, as the cache keeps it. A mod on several sites is looked up on each:
+    "sources" lists what each one has, and the top-level fields are the newest one's ("best" is its index)."""
+    srcs = mod_sources(m)
+    if not srcs:  # installed from a file with no project link
         return {"latest": None, "title": "", "url": "", "date": None, "notes": "", "err": ""}
-    try:
-        rel, err = latest_release(m["source"]), ""
-    except Exception as e:  # network or site trouble: report, keep going
-        rel, err = None, "could not check: " + short_err(e)
-    latest_v = None
-    if rel:
-        latest_v = (pick(m["latest_regex"], rel["tag"] + " " + rel["title"]) if m.get("latest_regex") else None) or rel["tag"]
-    return {"latest": latest_v, "title": rel["title"] if rel else "", "url": rel["url"] if rel else "",
-            "date": rel["date"] if rel else None, "notes": rel["notes"] if rel else "", "err": err}
+    found, rels = [], []
+    for i, s in enumerate(srcs):
+        rel, f = release_info(s, m.get("latest_regex") if i == 0 else s.get("latest_regex"))
+        found.append(f)
+        rels.append(rel)
+    if discover and not any(is_direct(s) for s in srcs):
+        # only browser-only pages so far: one that links the mod's own GitHub/GTAHub repo adds it as a second source
+        for s, rel in zip(list(srcs), rels):
+            new = _discover_repo(m, rel, s) if rel and rel.get("repos") else None
+            if new:
+                srcs.append(new)
+                found.append(release_info(new, new.get("latest_regex"))[1])
+                break
+    if len(found) == 1:
+        return {k: found[0][k] for k in ("latest", "title", "url", "date", "notes", "err")}
+    b = best_found(found)
+    if b is None:  # none of them answered
+        out = {k: found[0][k] for k in ("latest", "title", "url", "date", "notes")}
+        out["err"] = "; ".join("%s: %s" % (f["site"], f["err"]) for f in found if f["err"]) or found[0]["err"]
+    else:
+        out = {k: found[b][k] for k in ("latest", "title", "url", "date", "notes")}
+        out["err"] = ""
+    out["best"] = b
+    out["from"] = "%s (%s)" % (found[b]["site"], found[b]["ver"]) if b is not None else ""
+    out["sources"] = [{k: f[k] for k in ("site", "key", "page", "direct", "latest", "ver", "url", "date", "err")} for f in found]
+    return out
 
 
 def _mtime_iso(path):
@@ -953,7 +1269,8 @@ def _newer(latest_v, inst_v, m, paths):
             p = expand((m.get("installed") or {}).get("path", ""), paths)
             when = (_mtime_iso(p) or _mtime_iso(p + OFF) or "")[:10] if p else ""
         return bool(when) and latest_v > when
-    return nums(latest_v) > nums(inst_v)
+    c = ver_cmp(latest_v, inst_v)  # v1.3 = 1.3.0 = s21carloader-v1.3
+    return c > 0 if c is not None else nums(latest_v) > nums(inst_v)
 
 
 def _row(m, paths, remote):
@@ -968,7 +1285,10 @@ def _row(m, paths, remote):
     watch = spec.get("type", "none") == "none" and state is None
     r = remote or {}
     latest_v, err = r.get("latest"), r.get("err", "")
-    if not m.get("source"):
+    car_pack = (m.get("installer") or {}).get("kind") == "car-pack"
+    if car_pack and state == "on" and not vodka_has_cars(paths):
+        status, cls = "Vodka lost car support: press Restore car support", "bad"
+    elif not mod_sources(m):
         status, cls = "no update link", "watch"
     elif remote is None:
         status, cls = "not checked yet", "watch"
@@ -976,14 +1296,13 @@ def _row(m, paths, remote):
         status, cls = "couldn't check", "bad"
     elif watch:
         had = nums(inst_v)
-        if had and latest_v and nums(latest_v) > had:
+        c = ver_cmp(latest_v, inst_v) if had and latest_v else None
+        if had and latest_v and (c > 0 if c is not None else nums(latest_v) > had):
             status, cls = "newer than the %s you had" % inst_v, "up"
         else:
             status, cls = "watching", "watch"
     elif not inst_v:
         status, cls = "installed version unknown", "bad"
-    elif (m.get("installer") or {}).get("kind") == "car-pack" and state == "on" and not vodka_has_cars(paths):
-        status, cls = "Vodka lost car support: press Restore car support", "bad"
     elif latest_v and _newer(latest_v, inst_v, m, paths):
         status, cls = "update available", "up"
     else:
@@ -1008,15 +1327,20 @@ def _row(m, paths, remote):
         group = "off"
     else:
         group = "none"
-    return {"name": m["name"], "page": repo_page(m["source"]), "installed": inst_label,
+    srcs = r.get("sources") or []
+    return {"name": m["name"], "page": repo_page(m.get("source") or {}), "installed": inst_label,
             "latest": latest_v, "title": r.get("title", ""), "url": r.get("url", ""), "date": r.get("date"),
             "notes": r.get("notes", ""), "status": status, "cls": cls,
             "note": "; ".join(x for x in (note, err, t.get("note", "") if state else "") if x),
             "how": m.get("how_to_update", ""), "watch_only": watch, "state": state, "group": group,
             "can_toggle": bool(t) and state in ("on", "off"), "changed": _mtime_iso(main) if main else None,
-            "can_install": bool(m.get("source")) and not m.get("manual_install") and ((bool(t.get("store")) and state in ("on", "off")) or watch),
+            "can_install": bool(mod_sources(m)) and not m.get("manual_install") and ((bool(t.get("store")) and state in ("on", "off")) or watch),
+            # a mod on several sites: what each has, and the one the Download button uses ("GitHub (1.3)")
+            "sources": [{k: x.get(k) for k in ("site", "key", "latest", "ver", "direct", "page", "url", "err")} for x in srcs],
+            "dl_from": r.get("from", "") if len(srcs) > 1 else "",
             "can_uninstall": bool(t.get("store")) and state in ("on", "off"),
-            "car_pack": (m.get("installer") or {}).get("kind") == "car-pack",
+            "car_pack": car_pack,
+            "loader": bool(m.get("loader")), "can_revert": bool(m.get("loader")) and bool(_loader_backups(paths)),
             "folder": (main if os.path.isdir(main) else os.path.dirname(main)) if main else None}
 
 
@@ -1031,8 +1355,12 @@ def manager_view():
                                                 if "latest" in x else None)
         if "remote" not in x and remote[x["name"]] is not None:
             remote[x["name"]]["err"] = x["note"] if x.get("status") == "couldn't check" else ""
-    return {"checked": cache.get("checked"), "game_running": game_running(),
-            "rows": [_row(m, paths, remote.get(m["name"])) for m in data["mods"]]}
+    rows = [_row(m, paths, remote.get(m["name"])) for m in data["mods"]]
+    try:
+        presets = presets_view({r["name"]: r["state"] == "on" for r in rows if r["can_toggle"]})
+    except Exception as e:
+        presets = {"presets": [], "current": None, "error": short_err(e)}
+    return {"checked": cache.get("checked"), "game_running": game_running(), "rows": rows, "presets": presets}
 
 
 def refresh_one(name):
@@ -1143,6 +1471,11 @@ def mod_set(name, on):
         return {"ok": True, "msg": "%s is already %s." % (name, want)}
     if state not in ("on", "off"):
         return {"ok": False, "msg": "Nothing changed: %s's files look %s (some on, some off, or gone). Put them all back as .dll/.asi or all as .off by hand, then try again." % (name, state)}
+    fp0 = read_patch_fingerprint(paths)[0]
+    if on:
+        other = _car_clash(m, paths)
+        if other:
+            return {"ok": False, "msg": "Nothing changed: the car pack %s already replaces the same car. Switch it off first (only one car per original car)." % other}
     t = m["toggle"]
     done = []
     os.makedirs(TOGGLES, exist_ok=True)
@@ -1193,8 +1526,152 @@ def mod_set(name, on):
     extra = ""
     if t.get("kerosene_pose"):  # this mod needs the game's pose writer that Kerosene's Body Shape extras hook
         r = kerosene_pose_extras(park=on, paths=paths)
-        extra = " " + r["msg"] if r.get("msg") else ""
+        extra += (" " + r["msg"]) if r.get("msg") else ""
+    if read_patch_fingerprint(paths)[0] != fp0:  # a read-patch mod changed, so Vodka's file cache is stale
+        extra += dstorage_sync(paths, why="%s %s" % (name, want))
     return {"ok": True, "msg": "%s is %s. It takes effect next time the game starts.%s" % (name, want, extra)}
+
+
+def _car_clash(m, paths):
+    """Turning car pack m on: the name of an installed pack that already replaces the same spots (same original car), or None."""
+    t = m.get("toggle") or {}
+    if (m.get("installer") or {}).get("kind") != "car-pack" or not t.get("store"):
+        return None
+    try:
+        mine = {(a, o) for a, o, _, _ in _car_manifest(_read_text(os.path.join(expand(t["store"], paths), "patches.txt")) or "")}
+    except ValueError:
+        return None
+    cars, own = in_folder(paths, "runner", "cars"), os.path.basename(expand(t["dest"], paths))
+    for other in sorted(os.listdir(cars)) if mine and os.path.isdir(cars) else []:
+        if _norm(other) == _norm(own):
+            continue
+        try:
+            if mine & {(a, o) for a, o, _, _ in _car_manifest(_read_text(os.path.join(cars, other, "patches.txt")) or "")}:
+                return other
+        except ValueError:
+            pass
+    return None
+
+
+# ---------------------------------------------------------------- presets: named sets of which mods are on
+# state\presets.json: {"presets": [{"name", "mods": {mod name: true/false}, "saved"}]}. Applying one switches only the
+# mods it lists whose state differs (off first, then on, so two car packs on the same car can swap); mods it doesn't
+# list (installed after it was saved) stay as they are.
+PRESETS = os.path.join(STATE, "presets.json")
+
+
+def _presets(on=None):
+    """on: another launcher (launchers.py) with presets, switches and states of its own; None = the main one."""
+    return load_json(on.presets if on else PRESETS, None) or {"presets": []}
+
+
+def _presets_save(d, on=None):
+    p = on.presets if on else PRESETS
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    save_json(p, d)
+
+
+def _switchable(data=None):
+    """{mod name: True/False} for every mod that can be switched and is cleanly on or off right now."""
+    data = data or load_tracked()
+    out = {}
+    for m in data["mods"]:
+        if m.get("toggle"):
+            s = mod_state(m, data["paths"])
+            if s in ("on", "off"):
+                out[m["name"]] = s == "on"
+    return out
+
+
+def presets_view(now=None, on=None):
+    now = (on.switchable() if on else _switchable()) if now is None else now
+    out, current = [], None
+    for p in _presets(on)["presets"]:
+        mods = p.get("mods", {})
+        diff = [n for n, on in mods.items() if n in now and now[n] != bool(on)]
+        gone = [n for n in mods if n not in now]
+        extra = [n for n in now if n not in mods]
+        out.append({"name": p["name"], "saved": p.get("saved"), "on": sum(1 for v in mods.values() if v),
+                    "off": sum(1 for v in mods.values() if not v), "diff": diff, "gone": gone, "unlisted": extra})
+        if not diff and current is None:
+            current = p["name"]
+    return {"presets": out, "current": current}
+
+
+def preset_save(name, mods=None, overwrite=False, on=None):
+    """Save the mods' current on/off states (or the given {name: on}) as a preset."""
+    name = (name or "").strip()
+    if not name:
+        return {"ok": False, "msg": "Give the preset a name."}
+    with FILE_LOCK:
+        d = _presets(on)
+        old = next((p for p in d["presets"] if p["name"].lower() == name.lower()), None)
+        if old and not overwrite:
+            return {"ok": False, "exists": True, "msg": "There's already a preset called %s." % old["name"]}
+        snap = dict(mods) if mods is not None else on.switchable() if on else _switchable()
+        entry = {"name": old["name"] if old else name, "mods": snap, "saved": now_iso()}
+        if old:
+            d["presets"][d["presets"].index(old)] = entry
+        else:
+            d["presets"].append(entry)
+        _presets_save(d, on)
+    return {"ok": True, "msg": "Saved %s (%d on, %d off)." % (name, sum(snap.values()), len(snap) - sum(snap.values()))}
+
+
+def preset_rename(old, new, on=None):
+    new = (new or "").strip()
+    if not new:
+        return {"ok": False, "msg": "Give it a name."}
+    with FILE_LOCK:
+        d = _presets(on)
+        p = next((x for x in d["presets"] if x["name"] == old), None)
+        if not p:
+            return {"ok": False, "msg": "No preset called %s." % old}
+        if any(x is not p and x["name"].lower() == new.lower() for x in d["presets"]):
+            return {"ok": False, "msg": "There's already a preset called %s." % new}
+        p["name"] = new
+        _presets_save(d, on)
+    return {"ok": True, "msg": "Renamed to %s." % new}
+
+
+def preset_delete(name, on=None):
+    with FILE_LOCK:
+        d = _presets(on)
+        keep = [x for x in d["presets"] if x["name"] != name]
+        if len(keep) == len(d["presets"]):
+            return {"ok": False, "msg": "No preset called %s." % name}
+        d["presets"] = keep
+        _presets_save(d, on)
+    return {"ok": True, "msg": "Deleted the preset %s (no mods were switched)." % name}
+
+
+def preset_apply(name, on=None):
+    """Switch the mods a preset lists to its on/off states (only those that differ; off first, then on)."""
+    if game_running():
+        return {"ok": False, "msg": "Close the game first: mods are picked up when it starts."}
+    p = next((x for x in _presets(on)["presets"] if x["name"] == name), None)
+    if not p:
+        return {"ok": False, "msg": "No preset called %s." % name}
+    now = on.switchable() if on else _switchable()
+    want = {n: bool(v) for n, v in p.get("mods", {}).items() if n in now and now[n] != bool(v)}
+    order = [n for n, v in want.items() if not v] + [n for n, v in want.items() if v]
+    done, failed = [], []
+    for n in order:
+        r = on.set(n, want[n]) if on else mod_set(n, want[n])
+        (done if r["ok"] else failed).append((n, r["msg"]))
+    _history("preset %s: %d switched, %d failed" % (name, len(done), len(failed)))
+    skipped = len([n for n in p.get("mods", {}) if n not in now])
+    if not order:
+        msg = "%s is already how things are: nothing switched." % name
+    else:
+        msg = "%s: switched %d mod%s (%d on, %d off). It takes effect next time the game starts." % (
+            name, len(done), "" if len(done) == 1 else "s", sum(1 for n, _ in done if want[n]), sum(1 for n, _ in done if not want[n]))
+    if failed:
+        msg += " Not switched: " + "; ".join("%s (%s)" % (n, m) for n, m in failed[:4])
+    if skipped:
+        msg += " %d mod%s in the preset %s no longer on your list (or half on/off) and %s left alone." % (
+            skipped, "" if skipped == 1 else "s", "is" if skipped == 1 else "are", "was" if skipped == 1 else "were")
+    return {"ok": not failed, "msg": msg, "switched": [n for n, _ in done], "failed": [n for n, _ in failed]}
 
 
 # ---- Kerosene Body Shape extras (bounce, face, fit, standing) ----
@@ -1254,7 +1731,7 @@ def watch_add(link, name=""):
         with FILE_LOCK:
             data = load_tracked()
             for e in data["mods"]:
-                if e["source"].get("gta6modsfr") == slug:
+                if "gta6modsfr:" + slug.lower() in {site_key(s) for s in mod_sources(e)}:
                     return {"ok": False, "msg": "Already on the list as " + e["name"] + "."}
             try:
                 rel = latest_release({"gta6modsfr": slug})
@@ -1272,7 +1749,7 @@ def watch_add(link, name=""):
         with FILE_LOCK:
             data = load_tracked()
             for e in data["mods"]:
-                if (e["source"].get(k) or "").lower() == site[k].lower():
+                if site_key(site) in {site_key(s) for s in mod_sources(e)}:
                     return {"ok": False, "msg": "Already on the list as " + e["name"] + "."}
             try:
                 rel = latest_release(site)
@@ -1296,7 +1773,7 @@ def watch_add(link, name=""):
     with FILE_LOCK:
         data = load_tracked()
         for e in data["mods"]:
-            if e["source"].get("github", "").lower() == full.lower() or e["source"].get("gtahub", "").lower() == full.lower():
+            if {"github:" + full.lower(), "gtahub:" + full.lower()} & {site_key(s) for s in mod_sources(e)}:
                 return {"ok": False, "msg": "Already on the list as " + e["name"] + "."}
         name = (name or "").strip() or repo.replace("-", " ").replace("_", " ")
         try:
@@ -1305,9 +1782,12 @@ def watch_add(link, name=""):
                 src["prerelease"] = True
         except Exception:
             rel = None
-        data["mods"].append({"name": name, "source": src,
-                             "installed": {"type": "none", "label": "not installed (watching)"},
-                             "how_to_update": "Watching only."})
+        entry = {"name": name, "source": src, "installed": {"type": "none", "label": "not installed (watching)"},
+                 "how_to_update": "Watching only."}
+        if src.get("github", "").lower() == LOADER_REPO.lower():  # the vicerpf_mods loader: Orion can update it in place
+            entry = dict(_loader_new_entry(), source=src)
+            name = entry["name"]
+        data["mods"].append(entry)
         save_json(TRACKED, data)
     return {"ok": True, "msg": "Added %s%s." % (name, (" (newest: %s)" % rel["title"]) if rel else "")}
 
@@ -1363,7 +1843,7 @@ KINDS = {  # kind: (what it is, where it goes, note)
                  "Needs Vodka's car-pack support (an Orion patch to Vodka: a Vodka update removes it, and Orion says so)."),
 }
 SPECIAL = {"vise-loader.dll": "VISE", "vise-bundle.json": "VISE", "vise-luau.asi": "VISE", "vicehook.dll": "Kerosene",
-           "kerosene.asi": "Kerosene", "sixm.dll": "SixM", "sixm_host.dll": "SixM", "vicerpf_mods.dll": "Two-Car",
+           "kerosene.asi": "Kerosene", "sixm.dll": "SixM", "sixm_host.dll": "SixM", "vicerpf_mods.dll": "vicerpf_mods",
            "achievements.dll": "SumoNoir"}
 
 
@@ -1483,8 +1963,7 @@ def _finder_source(name):
     want = _alnum(name)
     for x in (load_json(MODS_CACHE, None) or {}).get("items", []):
         if want and _alnum(x.get("name")) == want and ":" in x.get("key", ""):
-            host, full = x["key"].split(":", 1)
-            return {"github" if host == "github" else "gtahub": x.get("full_name") or full}
+            return source_from_key(x["key"], x.get("full_name"))
     return None
 
 
@@ -1614,6 +2093,46 @@ def _simple_installer(root, runs):
             for k, v in re.findall(r"(?i)\b(enable_[a-z_]+)\s*=\s*(true|false)\b", text):
                 sets[k.lower()] = v.lower()
     return sets
+
+
+INSTALLER_NAME = re.compile(r"(?i)install|setup|updat(e|er)\b")
+HELPER_NAME = re.compile(r"(?i)^((get|collect|make|save|send|show|open|view)[-_ ]?)?(logs?|reports?|diag(nostics?|nose)?)$|^remove\b")
+INSTALLER_DATA = ARCHIVE_MOD + (".vicerpf", ".oiv", ".zft", ".zip", ".7z", ".rar", ".cab", ".pak")
+
+
+def _without_installer(root, files, skipped, runs, vise_ini, hand):
+    """A mod that comes with an installer or other programs Orion won't run: can its plain files go in without them?
+    -> (why not, []) or (None, notes for the preview). The programs are never run and never copied."""
+    rest = [f for f in files if f not in runs]
+    names = ", ".join(r.rsplit("/", 1)[-1] for r in runs[:4]) + (" and %d more" % (len(runs) - 4) if len(runs) > 4 else "")
+    no = lambda why: ("It comes with its own install scripts or programs (%s) %s" % (names, why + hand), [])
+    mods = [f for f in rest if f.lower().endswith(LOOSE)]
+    if not mods:
+        return no("and has no plain mod file (.asi, .dll or .luau) to put in without them, so it needs a hand install")
+    data = [f for f in rest + skipped if f.lower().endswith(INSTALLER_DATA)]
+    if data:
+        return no("and game data that needs them (%s), so it needs a hand install" % data[0].rsplit("/", 1)[-1])
+    odd = [r for r in runs if not (INSTALLER_NAME.search(r.rsplit("/", 1)[-1]) or HELPER_NAME.search(os.path.splitext(r.rsplit("/", 1)[-1])[0]))]
+    inside = next((r for r in odd if "/" in r), None)
+    if inside:   # not an installer by its name, and kept among the mod's files: the mod may start it itself
+        return no("and one is among the mod's own files (%s), so it may not work without it: it needs a hand install" % inside)
+    placed = all(f.split("/")[0].lower() in RUNNER_DIRS + ("bin",) for f in mods)
+    if odd and not placed and any(f.lower().endswith(".dll") for f in mods):   # a program with its own .dll files, not a mod
+        return no("and Orion can't tell its .dll files from the program's own, so it needs a hand install")
+    notes = ["Left out, never run and not copied into the game: %s. Only the plain mod files go in, so any settings "
+             "the installer would have made are not made." % names]
+    text = "\n".join(_read_text(os.path.join(root, *f.split("/"))) or "" for f in
+                     [s for s in skipped if "/" not in s and s.lower().endswith((".txt", ".md"))]
+                     + [r for r in runs if r.lower().endswith(INSTALLER_SCRIPT)])
+    said = {}
+    for k, v in re.findall(r"(?i)\b(enable_[a-z_]+)\s*=\s*(true|false)\b", text):
+        said.setdefault(k.lower(), set()).add(v.lower())
+    have = _ini_read(vise_ini or "")
+    want = sorted(k for k, v in said.items() if v == {"true"} and (have.get(("vise", k)) or "").strip().lower() != "true")
+    if want:
+        notes.append("It asks for %s in vise.ini, which isn't set there now: set it by hand if the mod doesn't show up." % (
+            ", ".join(k + " = true" for k in want)))
+    return None, notes
 
 
 def _vise_ini_apply(sets, paths, ts):
@@ -1756,6 +2275,247 @@ def _plan_car_pack(src, out, root, files, man, source, data):
             "kind_note": kind_note, "file": os.path.basename(src), "page": repo_page(source or {})}
 
 
+# ---- packages that only work together with another mod: said in the preview
+DGTEX_PLUGIN = "vise-textures.asi"   # VISE's runtime texture swapper: reads {runner}\mods\textures\**\*.dgtex
+
+
+def _dgtex_target(path):
+    """(store, texture) a VISE .dgtex override names in its header, e.g. ("data/ttdb/props/ttdb_props_3_3.ttpf",
+    "3969bfefcccedd9f"), or None when it isn't one."""
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    m = re.search(rb"data[\\/]ttdb[\\/][A-Za-z0-9_\\/]+\.ttpf", head)
+    if head[:4] != b"DGTX" or len(head) < 24 or not m:
+        return None
+    return m.group(0).decode().replace("\\", "/").lower(), "%016x" % struct.unpack_from("<Q", head, 16)[0]
+
+
+def _dgtex_check(root, files, data):
+    """A runner package with .dgtex texture overrides: (why it can't go in, or None; notes). It can't go in when it
+    changes a texture another installed .dgtex mod changes."""
+    mine = {f.lower(): f for f in files if f.lower().startswith("mods/textures/") and f.lower().endswith(".dgtex")}
+    if not mine:
+        return None, []
+    paths = data["paths"]
+    runner = in_folder(paths, "runner")
+    targets = {}
+    for low, f in mine.items():
+        t = _dgtex_target(os.path.join(root, *f.split("/")))
+        if not t:
+            return "%s isn't a texture file VISE can read (.dgtex)." % f, []
+        targets.setdefault(t, f)
+    # the same texture changed by a .dgtex already there (this mod's own files, on an update, don't count)
+    tex_dir = os.path.join(runner, "mods", "textures")
+    for dirpath, _, names in os.walk(tex_dir) if runner and os.path.isdir(tex_dir) else []:
+        for n in names:
+            p = os.path.join(dirpath, n)
+            rel = os.path.relpath(p, runner).replace(os.sep, "/").lower()
+            if not n.lower().endswith((".dgtex", ".dgtex" + OFF)) or rel.replace(OFF, "") in mine:
+                continue
+            try:
+                t = _dgtex_target(p)
+            except OSError:
+                continue
+            if t in targets:
+                return "It clashes with another texture mod: %s changes the same texture as %s, which is already in %s. Nothing was changed: switch that mod off first." % (targets[t].rsplit("/", 1)[-1], n, os.path.dirname(p)), []
+    notes = ["%d texture override%s for VISE's %s (%s): nothing in the game's files changes." % (
+        len(targets), "" if len(targets) == 1 else "s", DGTEX_PLUGIN, ", ".join(sorted({s.rsplit("/", 1)[-1] for s, _ in targets})))]
+    if not os.path.isfile(os.path.join(runner, "plugins", DGTEX_PLUGIN)):
+        parked = os.path.isfile(os.path.join(runner, "plugins", ".disabled", DGTEX_PLUGIN))
+        notes.append("They only show once %s is in the runner's plugins folder: it's %s." % (
+            DGTEX_PLUGIN, "parked in plugins\\.disabled" if parked else "not there now (it comes with VISE 0.9.5+)"))
+    if not (os.path.isdir(os.path.join(runner, "data", "ttdb"))
+            or os.path.isdir(os.path.join(os.path.dirname(runner), "game", "data", "ttdb"))):
+        notes.append("%s looks for the game's data\\ttdb beside the runner and finds none here, so it stays in standby until "
+                     "there's a link to it (its own installer makes runner\\data\\ttdb a junction to the game's; Orion doesn't)." % DGTEX_PLUGIN)
+    return None, notes
+
+
+S21_PAGE = GTA6FR + "/en/s21s-carloader/"
+
+
+def _s21car_check(root, files, main, data):
+    """An add-on car for s21's CarLoader (<name>.dll switch + <name>\\s21car.json, maybe carloader\\<host>.ctex textures
+    for Czft's carloader.dll): (kind label, kind note, notes), or None when it isn't one."""
+    stem = os.path.splitext(main)[0].lower()
+    low = {f.lower() for f in files}
+    if stem + "/s21car.json" not in low:
+        return None
+    paths = data["paths"]
+    mods = in_folder(paths, "larp_mods")
+    have = lambda n: os.path.exists(os.path.join(mods, n)) or os.path.exists(os.path.join(mods, n + OFF))
+    notes = ["An add-on car: s21's CarLoader adds it as a new car (no car is replaced). Spawn it with a trainer (Menyoo); "
+             "it isn't in traffic or shops."]
+    if not have("s21carloader.dll"):
+        notes.append("It won't load: s21's CarLoader isn't in %s (s21carloader.dll and its s21carloader folder, with game= in "
+                     "s21carloader.ini set to your game folder). Get it from %s." % (mods, S21_PAGE))
+    ctex = sorted(f for f in files if f.lower().startswith("carloader/") and f.lower().endswith(".ctex"))
+    if ctex and not have("carloader.dll"):
+        notes.append("Its textures (%s) need Czft's carloader.dll in the mods folder, which isn't there." % ", ".join(ctex))
+    return ("Add-on car (s21's CarLoader)",
+            "An add-on car: sell it in game and save before switching it off, or that save loads to a black screen.", notes)
+
+
+# ---- the vicerpf_mods loader (github.com/0x000NULL/vicerpf-modloader): a single DLL in the runner mods folder that serves
+# loose and rebuilt archive files to the game. Orion updates it in place from its GitHub release and can undo that.
+LOADER_DLL = "vicerpf_mods.dll"
+LOADER_REPO = "0x000NULL/vicerpf-modloader"
+LOADER_MAX = 8 * 1024 ** 2
+
+
+def _loader_entry(data):
+    return next((m for m in data["mods"] if m.get("loader")), None)
+
+
+def _loader_known():
+    """{SHA-256: version} of vicerpf_mods.dll in every release, from the checksums GitHub keeps for release files."""
+    out = {}
+    for r in get_json("https://api.github.com/repos/%s/releases?per_page=30" % LOADER_REPO):
+        for a in r.get("assets") or []:
+            if a.get("name") == LOADER_DLL and (a.get("digest") or "").startswith("sha256:"):
+                out[a["digest"][7:].lower()] = r["tag_name"].lstrip("vV")
+    return out
+
+
+def _loader_new_entry():
+    """The tracked.json entry for the loader (made when you watch its GitHub page)."""
+    try:
+        known = _loader_known()
+    except Exception:
+        known = {}   # Update loader fills in the version it puts in
+    return {"name": "vicerpf_mods loader", "loader": True, "source": {"github": LOADER_REPO},
+            "installed": {"type": "sha256_known", "path": "{larp_mods}\\" + LOADER_DLL, "known": known},
+            "how_to_update": "Press Update loader (game closed): the download is checked against its release's SHA-256 and the "
+                             "safety scan, and the old DLL is kept (Undo update puts it back).",
+            "toggle": {"files": ["{larp_mods}\\" + LOADER_DLL]}}
+
+
+def _loader_backups(paths):
+    """[(path, version)] of the loader DLLs Orion kept, newest first."""
+    d = expand("{mod_backups}\\vicerpf-loader", paths)
+    log = load_json(os.path.join(d, "backups.json"), {"backups": []})["backups"]
+    return [(os.path.join(d, b["file"]), b.get("version") or "?") for b in reversed(log) if os.path.isfile(os.path.join(d, b["file"]))]
+
+
+def _loader_swap(paths, new_file, new_version, why):
+    """Put new_file in as vicerpf_mods.dll (or .dll.off when it's switched off: it stays off), keeping the old one."""
+    dll = in_folder(paths, "larp_mods", LOADER_DLL)
+    if not dll:
+        raise ValueError(need_folder("larp_mods"))
+    cur = dll if os.path.isfile(dll) else dll + OFF if os.path.isfile(dll + OFF) else None
+    bdir = expand("{mod_backups}\\vicerpf-loader", paths)
+    os.makedirs(bdir, exist_ok=True)
+    data = load_tracked()
+    m = _loader_entry(data) or {}
+    known = (m.get("installed") or {}).get("known") or {}
+    old_v = known.get(_sha256(cur), "unknown") if cur else None
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    log = load_json(os.path.join(bdir, "backups.json"), {"backups": []})
+    if cur:
+        keep = "vicerpf_mods-%s-%s.dll" % (_slug(old_v), ts)
+        shutil.copy2(cur, os.path.join(bdir, keep))
+        log["backups"].append({"file": keep, "version": old_v, "sha256": _sha256(cur), "when": now_iso(), "why": why})
+        save_json(os.path.join(bdir, "backups.json"), log)
+    target = cur or dll
+    shutil.copy2(new_file, target + ".new")
+    os.replace(target + ".new", target)
+    _history("vicerpf_mods loader %s -> %s (%s; old one kept in %s)" % (old_v or "none", new_version, why, bdir))
+    return old_v, target
+
+
+def loader_update(progress=None):
+    """Download the newest vicerpf_mods release and put it in place of the installed loader (game closed)."""
+    if game_running():
+        return {"ok": False, "msg": "Close the game first: the loader is read when it starts."}
+    data = load_tracked()
+    paths = data["paths"]
+    m = _loader_entry(data)
+    if not m:
+        return {"ok": False, "msg": "The vicerpf_mods loader isn't on your list: watch github.com/%s first." % LOADER_REPO}
+    try:
+        _p(progress, "Looking up the newest vicerpf_mods release...")
+        rels = [r for r in get_json("https://api.github.com/repos/%s/releases?per_page=8" % LOADER_REPO)
+                if not r.get("draft") and not r.get("prerelease")]
+        if not rels:
+            return {"ok": False, "msg": "vicerpf_mods has no release on GitHub."}
+        rel = rels[0]
+        ver = rel["tag_name"].lstrip("vV")
+        assets = {a["name"]: a for a in rel.get("assets") or []}
+        a_dll, a_sum = assets.get(LOADER_DLL), assets.get(LOADER_DLL + ".sha256")
+        if not a_dll or not a_sum:
+            return {"ok": False, "msg": "Its %s release has no vicerpf_mods.dll with a .sha256 beside it: nothing changed." % rel["tag_name"]}
+        if a_dll.get("size", 0) > LOADER_MAX:
+            return {"ok": False, "msg": "Its vicerpf_mods.dll is unexpectedly big (%d bytes): nothing changed." % a_dll["size"]}
+        dl = os.path.join(DATA, "downloads", "vicerpf-modloader-" + _slug(ver))
+        os.makedirs(dl, exist_ok=True)
+        f_dll, f_sum = os.path.join(dl, LOADER_DLL), os.path.join(dl, LOADER_DLL + ".sha256")
+        _download(a_sum["browser_download_url"], f_sum, progress)
+        want = (_read_text(f_sum) or "").split()[0].lower() if (_read_text(f_sum) or "").split() else ""
+        if not (os.path.isfile(f_dll) and _sha256(f_dll) == want):
+            _download(a_dll["browser_download_url"], f_dll, progress)
+        got = _sha256(f_dll)
+        digest = (a_dll.get("digest") or "").lower()
+        if not re.match(r"^[0-9a-f]{64}$", want) or got != want or (digest and digest != "sha256:" + got):
+            os.replace(f_dll, f_dll + ".bad")
+            return {"ok": False, "msg": "The downloaded vicerpf_mods.dll doesn't match its release's SHA-256, so it wasn't used "
+                                        "(kept as %s.bad)." % f_dll}
+        with open(f_dll, "rb") as fh:
+            if fh.read(2) != b"MZ":
+                return {"ok": False, "msg": "The downloaded vicerpf_mods.dll isn't a Windows DLL: nothing changed."}
+        try:
+            import modscan
+            modscan.KEY_SOURCE = lambda: (secret("virustotal_api_key"), secret("malwarebazaar_auth_key"))
+            scan = modscan.scan(f_dll, None, progress=lambda s: _p(progress, s))
+        except Exception as e:
+            scan = {"verdict": "caution", "summary": "the safety check itself failed (%s)" % short_err(e)}
+        if scan.get("verdict") == "danger":
+            return {"ok": False, "msg": "The safety check flagged vicerpf_mods.dll %s: not installed. %s" % (ver, scan.get("summary", ""))}
+        with FILE_LOCK:
+            data = load_tracked()
+            m = _loader_entry(data)
+            known = m.setdefault("installed", {}).setdefault("known", {})
+            known[got] = ver
+            save_json(TRACKED, data)
+        dll = in_folder(paths, "larp_mods", LOADER_DLL)
+        cur = dll if dll and os.path.isfile(dll) else dll + OFF if dll and os.path.isfile(dll + OFF) else None
+        if cur and _sha256(cur) == got:
+            return {"ok": True, "msg": "You already have vicerpf_mods %s." % ver}
+        if game_running():
+            return {"ok": False, "msg": "Close the game first: the loader is read when it starts."}
+        old_v, target = _loader_swap(paths, f_dll, ver, "update from " + rel["html_url"])
+    except Exception as e:
+        return {"ok": False, "msg": "Nothing changed (%s)." % short_err(e)}
+    refresh_one(m["name"])
+    return {"ok": True, "msg": "vicerpf_mods is now %s (was %s)%s. It takes effect next time the game starts. The old DLL is in "
+                               "mod-backups\\vicerpf-loader: Undo puts it back." % (
+                                   ver, old_v or "not installed", " and stays off" if target.endswith(OFF) else "")}
+
+
+def loader_revert():
+    """Put back the loader DLL the last update replaced (the current one is kept too)."""
+    if game_running():
+        return {"ok": False, "msg": "Close the game first."}
+    paths = load_tracked()["paths"]
+    b = _loader_backups(paths)
+    if not b:
+        return {"ok": False, "msg": "There's no earlier vicerpf_mods.dll in mod-backups\\vicerpf-loader."}
+    path, ver = b[0]
+    try:
+        bdir = os.path.dirname(path)
+        tmp = os.path.join(bdir, "restore-%s.tmp" % dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        shutil.copy2(path, tmp)
+        log = load_json(os.path.join(bdir, "backups.json"), {"backups": []})
+        # used up (kept as .restored); the DLL it replaces is kept as the newest backup, so a second Undo swaps back
+        log["backups"] = [x for x in log["backups"] if x["file"] != os.path.basename(path)]
+        save_json(os.path.join(bdir, "backups.json"), log)
+        os.replace(path, path + ".restored")
+        _loader_swap(paths, tmp, ver, "undo")
+        os.remove(tmp)
+    except Exception as e:
+        return {"ok": False, "msg": "Nothing changed (%s)." % short_err(e)}
+    return {"ok": True, "msg": "vicerpf_mods %s is back. It takes effect next time the game starts." % ver}
+
+
 def _plan(src, out, source, data):
     """Work out what an unpacked mod is and where its files go. Returns the plan, or ok False with why not."""
     paths = data["paths"]
@@ -1772,11 +2532,16 @@ def _plan(src, out, source, data):
         if b in base:
             return {"ok": False, "msg": "This is part of %s, which updates its own way: %s" % (who, _how(data, who))}
     runs = [f for f in files if f.lower().endswith(RUNS)]
-    vise_set = {}
+    vise_set, left_notes = {}, []
     if runs:
         vise_set = _simple_installer(root, runs)
-        if vise_set is None:
-            return {"ok": False, "msg": "It comes with its own install scripts or programs (%s), so it needs a hand install (follow its read-me)." % runs[0]}
+        if vise_set is None:   # an installer, or a script that does more than copy: only the plain mod files, without it
+            why, left_notes = _without_installer(root, files, skipped, runs, _read_text(in_folder(paths, "runner", "vise.ini")), " (follow its read-me).")
+            if why:
+                return {"ok": False, "msg": why}
+            vise_set = {}
+        links = any(re.search(r"(?i)-itemtype\s+['\"]?(junction|symboliclink|hardlink)|\bmklink\b", _read_text(os.path.join(root, *r.split("/"))) or "")
+                    for r in runs)   # (only scripts get here)
         # only a copy-the-files script (plus a vise.ini switch or two): its files go in here and the script is never run
         files = [f for f in files if f not in runs]
         skipped += runs
@@ -1795,6 +2560,16 @@ def _plan(src, out, source, data):
         files, more = _list(root)
         skipped += ["mods/" + s for s in more]
         top_dirs, top_files = {f.split("/")[0].lower() for f in files if "/" in f}, [f for f in files if "/" not in f]
+    if top_dirs == {"bin"} and not top_files and {f.split("/")[1].lower() for f in files if f.count("/") >= 2} <= set(RUNNER_DIRS) \
+            and not any(f.count("/") == 1 for f in files):
+        root = os.path.join(root, "bin")  # a release laid out as the runner folder (bin\mods\..., bin\plugins\...), as VISE's own
+        files, more = _list(root)
+        skipped += ["bin/" + s for s in more]
+        top_dirs, top_files = {f.split("/")[0].lower() for f in files if "/" in f}, [f for f in files if "/" not in f]
+    again = [f for f in files if f.lower().endswith(RUNS)]   # stepping into mods\ or bin\ listed the files again
+    if again:
+        files, top_files = [f for f in files if f not in again], [f for f in top_files if f not in again]
+        top_dirs = {f.split("/")[0].lower() for f in files if "/" in f}
     of = lambda ext: sorted(f for f in top_files if f.lower().endswith(ext))
     luau, asi, dll = of(".luau"), of(".asi"), of(".dll")
     if top_dirs and top_dirs <= set(RUNNER_DIRS) and not top_files:
@@ -1815,6 +2590,15 @@ def _plan(src, out, source, data):
     dest = expand(dest_key, paths)
     if unresolved(dest):
         return {"ok": False, "msg": need_folder(unresolved(dest))}
+    extra = []   # what this kind of package needs to work, for the preview
+    if kind == "runner":
+        why, extra = _dgtex_check(root, files, data)
+        if why:
+            return {"ok": False, "msg": why}
+    elif kind == "vodka-dll":
+        s21 = _s21car_check(root, files, main, data)
+        if s21:
+            label, kind_note, extra = s21
     name, version = _name_version(src)
     if not version:
         p = os.path.join(root, main)
@@ -1831,7 +2615,7 @@ def _plan(src, out, source, data):
     target = None
     for m in data["mods"]:
         spec = m.get("installed", {})
-        if ((_src_key(source) and _src_key(m.get("source")) == _src_key(source))
+        if ((_src_key(source) and _src_key(source) in {_src_key(x) for x in mod_sources(m)})
                 or (spec.get("path") and _norm(expand(spec["path"], paths)) == main_dest)
                 or (len(_alnum(name)) >= 4 and _alnum(m["name"]).startswith(_alnum(name)))):
             target = m
@@ -1886,17 +2670,22 @@ def _plan(src, out, source, data):
             notes.append("VISE is off or missing, so this won't load until VISE is on.")
         elif any(f.lower().endswith(".luau") for f in files) and not luau_on:
             notes.append("VISE's Luau plugin (vise-luau.asi) is parked, so scripts won't run until it's back in plugins.")
-    if runs:
-        notes.append("Its install script (%s) isn't run: it only copies these files%s, which this does instead." % (
+    notes += left_notes
+    if runs and not left_notes:
+        notes.append("Its install script (%s) isn't run: it copies these files%s, which this does instead%s." % (
             ", ".join(r.rsplit("/", 1)[-1] for r in runs),
-            " and sets " + ", ".join("%s = %s" % kv for kv in sorted(vise_set.items())) + " in vise.ini" if vise_set else ""))
+            " and sets " + ", ".join("%s = %s" % kv for kv in sorted(vise_set.items())) + " in vise.ini" if vise_set else "",
+            " (it also makes a folder link, which this doesn't)" if links else ""))
         have = _ini_read(_read_text(in_folder(paths, "runner", "vise.ini")) or "")
         todo = {k: v for k, v in vise_set.items() if have.get(("vise", k)) != v}
         if todo:
             notes.append("vise.ini will get %s (a copy of the old one is kept)." % ", ".join("%s = %s" % kv for kv in sorted(todo.items())))
+    notes += extra
+    g_notes, hold = loader_guard(root, files, data, target["name"] if target else None)  # loaders that switch others off
+    notes += g_notes
     if skipped:
-        notes.append("Left out: %s." % ", ".join(skipped[:6]) + (" and %d more" % (len(skipped) - 6) if len(skipped) > 6 else ""))
-    return {"ok": True, "name": name, "version": version, "kind": kind, "kind_label": label, "dest_key": dest_key,
+        notes.append("Left out: %s%s." % (", ".join(skipped[:6]), " and %d more" % (len(skipped) - 6) if len(skipped) > 6 else ""))
+    return {"ok": True, "name": name, "version": version, "kind": kind, "hold": hold, "kind_label": label, "dest_key": dest_key,
             "dest": dest, "root": os.path.relpath(root, os.path.dirname(out)), "files": files, "skipped": skipped,
             "prefix": prefix, "version_guess": guess, "vise_set": vise_set, "main": main, "action": action, "target": target["name"] if target else None, "source": source,
             "notes": notes, "kind_note": kind_note, "file": os.path.basename(src), "page": repo_page(source or {})}
@@ -1941,7 +2730,7 @@ def install_inspect(path, source=None, progress=None):
     if not plan["ok"]:
         shutil.rmtree(work, ignore_errors=True)
         return plan
-    plan["id"] = sid
+    plan["id"], plan["src_path"] = sid, path
     save_json(os.path.join(work, "plan.json"), plan)
     return plan
 
@@ -1969,7 +2758,11 @@ def install_apply(sid, name=None, force=False):
         fresh = _plan(plan["file"], os.path.join(work, "files"), plan["source"], data)
         if not fresh["ok"]:
             return fresh
-        plan = dict(plan, **{k: fresh[k] for k in ("action", "target", "name", "notes", "files", "root", "prefix", "dest", "dest_key")})
+        if fresh.get("hold") and not force:
+            return {"ok": False, "hold": fresh["hold"], "msg": "Not installed: " + fresh["hold"]}
+        fp0, kept0 = read_patch_fingerprint(data["paths"])[0], dstorage_status(data["paths"])["older_kept"]
+        plan = dict(plan, **{k: fresh[k] for k in ("action", "target", "name", "notes", "files", "root", "prefix", "dest", "dest_key",
+                                                   "kind_label", "kind_note") if k in fresh})
         paths = data["paths"]
         root = os.path.join(work, plan["root"])
         ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1987,6 +2780,10 @@ def install_apply(sid, name=None, force=False):
                     _history("vise.ini: " + ", ".join(done) + " (for %s)" % r.get("name"))
             except Exception as e:
                 r["msg"] += " Couldn't set vise.ini (%s): set it by hand." % short_err(e)
+        if r["ok"] and read_patch_fingerprint(paths)[0] != fp0:
+            r["msg"] += dstorage_sync(paths, why="installed " + str(r.get("name") or plan["name"]))
+        if r["ok"] and "moved aside" not in r["msg"] and dstorage_status(paths)["older_kept"] != kept0:   # switching it on did it
+            r["msg"] += " Vodka's file cache was moved aside because the read-patch mods changed, so the first load takes longer."
     if r["ok"]:
         shutil.rmtree(work, ignore_errors=True)
     return r
@@ -2003,11 +2800,18 @@ def _apply_new(data, plan, root, ts, main_key, installer, name):
         store_key += "-" + ts
     store = expand(store_key, paths)
     src = plan["source"] or {}
+    old = next((m for m in data["mods"] if plan["action"] == "watch" and m["name"] == plan["target"]), None)
+    extra = []   # the same mod on other sites: kept from the watched entry, the download's choice, the New mods search
+    for x in list((old or {}).get("extra_sources") or []) + list(plan.get("extra_sources") or []) + (sibling_sources(src) if src else []):
+        if site_key(x) and site_key(x) != site_key(src) and site_key(x) not in {site_key(y) for y in extra}:
+            extra.append(x)
     entry = {"name": name, "source": src,
              "installed": {"type": "file_exists", "path": main_key, "version": plan["version"] or "?"},
              "how_to_update": "Press Download & install here, or install the new zip with Install a mod." if src
                               else "Install the new zip with Install a mod.",
              "toggle": {"store": store_key, "dest": plan["dest_key"]}, "installer": installer}
+    if extra:
+        entry["extra_sources"] = extra
     if plan["kind_note"]:
         entry["toggle"]["note"] = plan["kind_note"]
     before = json.loads(json.dumps(data))
@@ -2045,6 +2849,7 @@ def _apply_update(data, plan, root, ts, main_key, installer):
             return r
     had = (m.get("installed") or {}).get("version") or (m.get("installer") or {}).get("version") or "old"
     old = "%s-old-%s-%s" % (store.rstrip("\\/"), _slug(had), ts)
+    old = next(x for x in [old] + ["%s-%d" % (old, i) for i in range(2, 100)] if not os.path.exists(x))  # (two updates in a second)
     prefix, kept = plan.get("prefix", ""), []
     try:
         os.replace(store, old)
@@ -2068,8 +2873,8 @@ def _apply_update(data, plan, root, ts, main_key, installer):
                 kept.append("%s (%d setting%s)" % (f.rsplit("/", 1)[-1], len(ch), "" if len(ch) == 1 else "s"))
         _save_ini_originals(name, root, plan["files"], prefix)
     except Exception as e:
-        shutil.rmtree(store, ignore_errors=True)
-        if os.path.isdir(old):
+        if os.path.isdir(old):  # (only when the old files were moved aside: else store is still the old one)
+            shutil.rmtree(store, ignore_errors=True)
             os.replace(old, store)
         if was_on:
             mod_set(name, True)
@@ -2124,23 +2929,87 @@ def mod_uninstall(name):
     return {"ok": True, "msg": "Uninstalled %s. Its files are kept in %s if you ever want it back." % (name, store)}
 
 
-def downloads_list(days=30):
-    """Mod-looking files in Downloads from the last month, newest first."""
-    done = {(m.get("installer") or {}).get("file", "").lower() for m in load_tracked()["mods"]}
+# ---------------------------------------------------------------- downloads and installs that failed
+# state\failed.json: one row per mod (its error, when, how many tries), shown under Install a mod with Retry.
+FAILED = os.path.join(STATE, "failed.json")
+FAILED_LOCK = threading.Lock()
+FAILED_SKIP = ("Close the game first", "Wait for the update check", "Already running.")   # not the mod's fault: try again
+
+
+def _failed_match(e, key, name, path):
+    return e.get("key") == key or (len(_alnum(name)) >= 3 and _alnum(e.get("name")) == _alnum(name)) \
+        or bool(path and e.get("path") and os.path.basename(e["path"]).lower() == os.path.basename(path).lower())
+
+
+def failed_add(name=None, link=None, source=None, path=None, error="", stage="install", site=None):
+    """Remember a download or install that didn't work (one row per mod: a repeat counts as another attempt).
+    -> the row, or None for a hiccup that isn't the mod's (the game was running, a check was busy)."""
+    error = (error or "").strip() or "It didn't work (no reason given)."
+    if error.startswith(FAILED_SKIP):
+        return None
+    source = source or _source_from_link(link)
+    link = link or (repo_page(source) if source else "") or None
+    name = name or (_name_version(path)[0] if path else None) or link or "A mod"
+    key = _src_key(source) or ("link:" + link.lower().rstrip("/") if link else None) or "name:" + _alnum(name)
+    with FAILED_LOCK:
+        items = load_json(FAILED, {}).get("items") or []
+        e = next((x for x in items if _failed_match(x, key, name, path)), None)
+        if e is None:
+            e = {"key": key, "name": name, "first": now_iso(), "attempts": 0}
+            items.append(e)
+        elif not e.get("key", "").startswith(("github:", "gtahub:", "forgejo:", "gta6modsfr:", "vicemods6:", "libertycity:")):
+            e["key"] = key   # a better key (its source) once one is known
+        e.update({"link": link or e.get("link"), "path": path or e.get("path"), "error": error, "stage": stage, "site": site,
+                  "when": now_iso(), "attempts": e.get("attempts", 0) + 1})
+        if not e["name"] or e["name"] == e.get("link") or e["name"] == "A mod":
+            e["name"] = name
+        save_json(FAILED, {"items": items})
+    return e
+
+
+def failed_note(r, name=None, link=None, source=None, path=None, stage="install", site=None):
+    """After a download / check / install: a failure goes on the list (an ok result changes nothing here). -> r"""
+    if isinstance(r, dict) and not r.get("ok") and not r.get("browser") and (r.get("msg") or r.get("error")):
+        try:
+            failed_add(name or r.get("name"), link, source or r.get("source"),
+                       path or (os.path.join(downloads_dir(), r["downloaded"]) if r.get("downloaded") else None),
+                       r.get("msg") or r.get("error"), stage, site)
+        except Exception:
+            pass   # the list is a convenience: never let it break an install
+    return r
+
+
+def failed_clear(name=None, source=None, path=None):
+    """A mod that installed: its row goes. -> how many went."""
+    key = _src_key(source)
+    with FAILED_LOCK:
+        items = load_json(FAILED, {}).get("items") or []
+        keep = [x for x in items if not _failed_match(x, key or "\0", name, path)]
+        if len(keep) != len(items):
+            save_json(FAILED, {"items": keep})
+    return len(items) - len(keep)
+
+
+def failed_dismiss(key):
+    with FAILED_LOCK:
+        items = load_json(FAILED, {}).get("items") or []
+        keep = [x for x in items if x.get("key") != key]
+        save_json(FAILED, {"items": keep})
+    return {"ok": len(keep) != len(items)}
+
+
+def failed_view():
+    """The rows for the Install panel, newest first: name, a short reason, when, attempts, what Retry does."""
+    names = {m["name"] for m in load_tracked()["mods"]}
     out = []
-    try:
-        entries = list(os.scandir(downloads_dir()))
-    except OSError:
-        return out
-    for e in entries:
-        if not (e.is_file() and e.name.lower().endswith(ARCHIVES + LOOSE)):
-            continue
-        st = e.stat()
-        if time.time() - st.st_mtime > days * 86400 or st.st_size > 500 * 1024 ** 2:
-            continue
-        out.append({"name": e.name, "path": e.path, "size": st.st_size, "installed": e.name.lower() in done,
-                    "date": dt.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")})
-    return sorted(out, key=lambda x: x["date"], reverse=True)[:15]
+    for e in load_json(FAILED, {}).get("items") or []:
+        err = e.get("error") or ""
+        short = re.split(r"(?<=[.!?:])\s", err, 1)[0].rstrip(":")
+        short = short if len(short) <= 140 else short[:137].rstrip() + "..."
+        path_ok = bool(e.get("path") and os.path.isfile(e["path"]))
+        retry = "file" if path_ok else "link" if e.get("link") else "name" if e.get("name") in names else None
+        out.append(dict(e, reason=short, path_ok=path_ok, retry=retry))
+    return sorted(out, key=lambda x: x.get("when") or "", reverse=True)
 
 
 def download_matches(fname, name, link=None):
@@ -2224,13 +3093,38 @@ def _pick_asset(assets):
     return ok[0] if ok else None
 
 
+def _download_curl(url, dest, tmp, progress=None):
+    """Python's certificate list can hold an expired one; Windows' curl.exe checks with Windows' own list.
+    Still a full certificate check, https only, 1 GB cap."""
+    curl = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    _p(progress, "Downloading %s" % os.path.basename(dest))
+    cmd = [curl, "-sS", "-f", "-L", "--max-redirs", "6", "--proto", "=https", "--proto-redir", "=https", "--max-time", "1500",
+           "--max-filesize", str(MAX_DOWNLOAD), "-H", "User-Agent: " + UA, "-H", "Accept: application/octet-stream", "-o", tmp, url]
+    out = subprocess.run(cmd, capture_output=True, timeout=1530, creationflags=NO_WINDOW)
+    if out.returncode != 0:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise urllib.error.URLError("curl: " + out.stderr.decode("utf-8", "replace").strip()[:200])
+    os.replace(tmp, dest)
+
+
 def _download(url, dest, progress=None):
     host = urllib.parse.urlparse(url).hostname or ""
     if not url.startswith("https://") or not (host == "github.com" or host.endswith(".github.com") or host == "git.gtahub.st"):
         raise ValueError("downloads only come from github.com or git.gtahub.st")
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/octet-stream"})
     tmp = dest + ".part"
-    with urllib.request.urlopen(req, timeout=60) as r:
+    try:
+        r0 = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError:
+        raise
+    except urllib.error.URLError as e:
+        if "CERTIFICATE_VERIFY_FAILED" not in str(e):
+            raise
+        return _download_curl(url, dest, tmp, progress)
+    with r0 as r:
         total = int(r.headers.get("Content-Length") or 0)
         if total > MAX_DOWNLOAD:
             raise ValueError("it's over 1 GB")
@@ -2246,6 +3140,8 @@ def _download(url, dest, progress=None):
                 f.write(chunk)
                 _p(progress, "Downloading %s: %.1f%s MB" % (os.path.basename(dest), got / 1048576.0,
                                                            " of %.1f" % (total / 1048576.0) if total else ""))
+    if total and got != total:
+        raise ValueError("the download was cut off (%.1f of %.1f MB): try again" % (got / 1048576.0, total / 1048576.0))
     os.replace(tmp, dest)
 
 
@@ -2302,6 +3198,16 @@ def _fetch_ok(url):
     return url.startswith("https://") and any(host == h or host.endswith("." + h) for h in FETCH_HOSTS)
 
 
+# gta6-mods.fr hands its files out from its own Cloudflare R2 bucket (signed, short-lived links).
+# Allowed ONLY as the end of a redirect from a gta6-mods.fr download, never as a starting link.
+SIXMODS_STORAGE = ("d9df643c0cd79bd026eb3204a7ac21c0.us.r2.cloudflarestorage.com",)
+
+
+def _sixmods_storage_ok(url):
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return url.startswith("https://") and host in SIXMODS_STORAGE
+
+
 def sixmods_fetch(url, progress=None):
     """Download the mod a gta6mods:// link is for. Returns {path, source, name, version}."""
     u = urllib.parse.urlparse(url)
@@ -2353,9 +3259,11 @@ def _sixmods_get(url, info, name, progress, hops):
     try:
         if out.returncode != 0:
             raise ValueError("the download failed: " + out.stderr.decode("utf-8", "replace").strip()[:200])
-        code, final, ctype = (out.stdout.decode("utf-8", "replace").split("\n") + ["", "", ""])[:3]
-        if not _fetch_ok(final):
-            raise ValueError("the download moved to an unexpected site, so it was stopped")
+        # (Windows' curl ends these lines with \r\n: splitting on \n alone made every good answer read "200\r", a refusal)
+        code, final, ctype = ([x.strip() for x in out.stdout.decode("utf-8", "replace").splitlines()] + ["", "", ""])[:3]
+        if not (_fetch_ok(final) or _sixmods_storage_ok(final)):
+            raise ValueError("the download moved to an unexpected site (%s), so it was stopped. Download it by hand from its page instead."
+                             % ((urllib.parse.urlparse(final).hostname or "unknown")))
         with open(tmp, "rb") as f:
             head = f.read(4096)
         if code != "200":
@@ -2402,23 +3310,84 @@ def gta6fr_download_page(slug):
     return m.group(1) if m else page
 
 
-def download_latest(name=None, link=None, progress=None):
-    """Download the newest release of a mod on the list (or a project link) into Downloads, then inspect it."""
+def sibling_sources(source):
+    """This source plus the same mod on other sites: from the tracked entry that has it (its own source dicts, with
+    their prerelease/asset settings), else from the New mods search's merged card. The given one comes first."""
+    key = site_key(source)
+    out = [source]
+
+    def add(s):
+        if s and site_key(s) and site_key(s) not in {site_key(x) for x in out}:
+            out.append(s)
+    try:
+        for e in load_tracked()["mods"]:
+            ss = mod_sources(e)
+            if key in {site_key(s) for s in ss}:
+                out = [next(s for s in ss if site_key(s) == key)]
+                for s in ss:
+                    add(s)
+                break   # then the sites its Repos card lists
+    except Exception:
+        pass
+    for it in (load_json(MODS_CACHE, None) or {}).get("items", []):
+        also = it.get("also") or []
+        keys = {it.get("key")} | {a.get("key") or site_key(_source_from_link(a.get("url"))) for a in also}
+        if key in keys:
+            for a in [it] + also:
+                add(source_from_key(a.get("key"), a.get("full_name")) if a.get("key") else _source_from_link(a.get("url")))
+    return out
+
+
+def source_options(name=None, link=None):
+    """The sites a download can come from, for the button's picker: [{key, site, direct, page, ver, date, err, best}]."""
+    if link:
+        s = _source_from_link(link)
+        sources, regex = sibling_sources(s) if s else [], None
+    else:
+        m = next((x for x in load_tracked()["mods"] if x["name"] == name), None)
+        sources, regex = mod_sources(m), (m or {}).get("latest_regex")
+    found = [release_info(s, regex if i == 0 else s.get("latest_regex"))[1] for i, s in enumerate(sources)]
+    b = best_found(found)
+    return [dict({k: f[k] for k in ("key", "site", "direct", "page", "latest", "ver", "date", "err")}, best=i == b)
+            for i, f in enumerate(found)]
+
+
+def download_latest(name=None, link=None, progress=None, site=None):
+    """Download the newest release of a mod on the list (or a project link) into Downloads, then inspect it.
+    site: a site_key ("github:owner/repo") you picked; without it, the site with the newest version is used."""
+    m = None
     if link:
         source = _source_from_link(link)
         if not source:
             return {"ok": False, "msg": "That isn't a github.com, git.gtahub.st, gta6-mods.fr, vicemods6.com or libertycity.net mod link."}
+        sources = sibling_sources(source)
     else:
         m = next((x for x in load_tracked()["mods"] if x["name"] == name), None)
         source = (m or {}).get("source")
-    if source and ("vicemods6" in source or "libertycity" in source):
+        sources = mod_sources(m)
+    picked = ""
+    if site:
+        source = next((s for s in sources if site_key(s) == site.lower()), None)
+        if not source:
+            return {"ok": False, "msg": "That site isn't one of this mod's sources any more. Press Refresh and pick again."}
+        picked = src_label(source)
+    elif len(sources) > 1:
+        # the same mod on several sites: download from whichever has the newest version (a direct download wins a tie)
+        choice = pick_source(sources, (m or {}).get("latest_regex"), progress)
+        if choice:
+            source, picked = choice["source"], choice["from"]
+        else:
+            source = sources[0]
+    extra = [s for s in sources if site_key(s) != site_key(source)]
+    direct = bool(source) and any(k in source for k in ("github", "gtahub", "forgejo"))  # a release download beats opening a page
+    if source and not direct and ("vicemods6" in source or "libertycity" in source):
         # these sites' downloads are for people (their robots rules keep programs off the files): open the mod's page;
         # the app picks the file up when it lands in Downloads, as for gta6-mods.fr
         k = "vicemods6" if "vicemods6" in source else "libertycity"
         page = repo_page(source)
-        return {"ok": True, "browser": page, "since": time.time(), "link": page,
+        return {"ok": True, "browser": page, "since": time.time(), "link": page, "from": picked, "picked": bool(site),
                 "name": name or source[k].rsplit("/", 1)[-1].split("-", 1)[-1].replace("-", " ").title()}
-    if source and "gta6modsfr" in source:
+    if source and not direct and "gta6modsfr" in source:
         # no direct downloads there: open its download page; the app picks the file up when it lands in Downloads
         _p(progress, "Finding its download page...")
         try:
@@ -2426,9 +3395,9 @@ def download_latest(name=None, link=None, progress=None):
         except Exception as e:
             return {"ok": False, "msg": "Couldn't reach gta6-mods.fr: " + short_err(e)}
         return {"ok": True, "browser": url, "since": time.time(), "link": "%s/en/%s/" % (GTA6FR, source["gta6modsfr"]),
-                "name": name or source["gta6modsfr"].replace("-", " ").title()}
-        if not source:
-            return {"ok": False, "msg": "%s has no project link to download from." % name}
+                "from": picked, "picked": bool(site), "name": name or source["gta6modsfr"].replace("-", " ").title()}
+    if not source:
+        return {"ok": False, "msg": "%s has no project link to download from." % name}
     _p(progress, "Looking up the newest release...")
     try:
         rel = _release_with_assets(source)
@@ -2482,7 +3451,10 @@ def download_latest(name=None, link=None, progress=None):
                 pass
             return {"ok": False, "msg": "Download failed: " + short_err(e)}
     plan = install_inspect(dest, source, progress)
-    plan.update({"downloaded": os.path.basename(dest), "release": rel["title"], "release_url": rel["url"]})
+    plan.update({"downloaded": os.path.basename(dest), "release": rel["title"], "release_url": rel["url"], "from": picked, "picked": bool(site)})
+    if plan.get("ok") and plan.get("id") and extra:  # the mod's other sites go on its entry too (Install keeps them)
+        plan["extra_sources"] = extra
+        save_json(os.path.join(INSTALLS, plan["id"], "plan.json"), plan)
     if plan.get("ok") and plan.get("version_guess") and rel.get("tag"):  # the file has no version in it: the release's own
         was, plan["version"] = plan["version"], re.sub(r"(?i)^v(?=\d)", "", rel["tag"])
         plan["notes"] = [n.replace("to %s." % was, "to %s." % plan["version"]) for n in plan.get("notes", [])]
@@ -2501,18 +3473,8 @@ def download_latest(name=None, link=None, progress=None):
 
 
 def tracked_keys():
-    keys = set()
-    for e in load_tracked()["mods"]:
-        if "github" in e["source"]:
-            keys.add("github:" + e["source"]["github"].lower())
-        if "gtahub" in e["source"]:
-            keys.add("gtahub:" + e["source"]["gtahub"].lower())
-        if "gta6modsfr" in e["source"]:
-            keys.add("gta6modsfr:" + e["source"]["gta6modsfr"].lower())
-        for k in ("vicemods6", "libertycity"):
-            if k in e["source"]:
-                keys.add("%s:%s" % (k, e["source"][k].lower()))
-    return keys
+    """The New-mods keys of every source of every tracked mod (an entry without a source has none)."""
+    return {site_key(s) for e in load_tracked()["mods"] for s in mod_sources(e)}
 
 
 # ---------------------------------------------------------------- new mods finder
@@ -2620,7 +3582,7 @@ def gta6fr_all(progress=None):
         _p(progress, "Reading gta6-mods.fr (page %d)..." % page)
         try:
             batch = get_json(GTA6FR + "/wp-json/wp/v2/mods?per_page=100&page=%d&orderby=modified&order=desc"
-                             "&_fields=id,slug,title,date_gmt,modified_gmt,date,modified,mod_category,class_list,featured_media" % page)
+                             "&_fields=id,slug,title,date_gmt,modified_gmt,date,modified,mod_category,class_list,featured_media,author" % page)
         except urllib.error.HTTPError as e:
             if e.code == 400:  # past the last page
                 break
@@ -2641,8 +3603,19 @@ def gta6fr_all(progress=None):
                 thumbs[m["id"]] = pick_.get("source_url") or m.get("source_url") or ""
         except Exception:
             pass
+    # who posted each one (a name to match the same mod on GitHub by), a request per 100 authors
+    authors = sorted({r["author"] for r in items if r.get("author")})
+    names = {}
+    for i in range(0, len(authors), 100):
+        try:
+            for u in get_json(GTA6FR + "/wp-json/wp/v2/users?per_page=100&include=%s&_fields=id,name,slug"
+                              % ",".join(str(x) for x in authors[i:i + 100])):
+                names[u["id"]] = html_to_text(u.get("name") or u.get("slug") or "").strip()
+        except Exception:
+            pass
     for r in items:
         r["thumb"] = thumbs.get(r.get("featured_media"), "")
+        r["author_name"] = names.get(r.get("author"), "")
     return items
 
 
@@ -2653,7 +3626,7 @@ def from_gta6fr(r):
     cats = [c.split(" ", 1)[1] if c.split(" ", 1)[0] in ("categories", "categorie", "armes", "de") and " " in c else c for c in cats]
     title = html_to_text((r.get("title") or {}).get("rendered", "")).strip()
     return {"key": "gta6modsfr:" + r["slug"].lower(), "source": "gta6-mods.fr", "full_name": r["slug"],
-            "name": title or r["slug"], "owner": "", "url": "%s/en/%s/" % (GTA6FR, r["slug"]),
+            "name": title or r["slug"], "owner": r.get("author_name", ""), "url": "%s/en/%s/" % (GTA6FR, r["slug"]),
             "description": ", ".join(dict.fromkeys(cats)), "topics": ["gta6"],
             "updated": (r.get("modified_gmt") or r.get("modified") or "") + "Z", "created": (r.get("date_gmt") or r.get("date") or "") + "Z",
             "stars": 0, "fork": False, "mirror": False, "archived": False, "thumb": r.get("thumb", "")}
@@ -2723,8 +3696,13 @@ def catalog_view():
     if not res:
         return None
     tk = tracked_keys()
+    groups = _tracked_groups()
     for x in res["items"]:
-        x["tracked"] = ("gta6modsfr:" + x["slug"]) in tk
+        k = "gta6modsfr:" + x["slug"].lower()
+        x["tracked"] = k in tk
+        g = next((g for g in groups if k in [site_key(s) for s in g]), None)
+        if g:  # a mod you track on several sites: its other pages (Download picks the newest of them)
+            x["also"] = [{"source": src_label(s), "url": repo_page(s), "key": site_key(s)} for s in g if site_key(s) != k]
     return res
 
 
@@ -2797,6 +3775,62 @@ class _Off(Exception):
     """A source turned off in Settings."""
 
 
+def _tracked_groups():
+    """The source lists of tracked mods that are on more than one site."""
+    try:
+        return [ss for ss in (mod_sources(e) for e in load_tracked()["mods"]) if len(ss) > 1]
+    except Exception:
+        return []
+
+
+def _absorb(keep, it):
+    """Card `it` is the same mod as card `keep`: it becomes one of keep's "also" sources."""
+    also = keep.setdefault("also", [])
+    have = {keep["key"]} | {a.get("key") for a in also}
+    for a in [{"source": it["source"], "url": it["url"], "key": it["key"], "full_name": it.get("full_name")}] + (it.get("also") or []):
+        if a.get("key") not in have:
+            have.add(a.get("key"))
+            also.append(a)
+    if not keep.get("thumb") and it.get("thumb"):
+        keep["thumb"] = it["thumb"]
+    if _ts(it.get("updated")) > _ts(keep.get("updated")):
+        keep["updated"] = it["updated"]
+
+
+def _merge_twins(found):
+    """One card per mod when it's on GitHub/GTAHub and gta6-mods.fr. Matched conservatively: the sources of one
+    tracked mod (you put them together), or the same name posted by the same author (one card per site at most).
+    The kept card is the direct-download one. Returns how many cards were folded in."""
+    groups = [[site_key(s) for s in ss] for ss in _tracked_groups()]
+    by = {}
+    for k, it in found.items():
+        n, o = _mod_key(it["name"]), _alnum(it.get("owner"))
+        if len(n) >= 5 and len(o) >= 2:
+            by.setdefault((n, o), []).append(k)
+    for ks in by.values():
+        sites = [k.split(":", 1)[0] for k in ks]
+        if len(ks) > 1 and len(set(sites)) == len(sites):
+            groups.append(ks)
+    merged = 0
+    for ks in groups:
+        here = [k for k in ks if k in found]
+        if not here:
+            continue
+        keep = next((k for k in here if k.split(":", 1)[0] in DIRECT_SITES), here[0])
+        for k in here:
+            if k != keep:
+                _absorb(found[keep], found.pop(k))
+                merged += 1
+        also = found[keep].setdefault("also", [])
+        for k in ks:  # a tracked source the search didn't turn up (not every repo is tagged gta6)
+            if k not in here and k not in {a.get("key") for a in also} and k != keep:
+                s = source_from_key(k)
+                also.append({"source": src_label(s), "url": repo_page(s), "key": k})
+        if not also:
+            del found[keep]["also"]
+    return merged
+
+
 def find_mods(progress=None):
     found, problems = {}, []
     on = load_settings()["sources"]
@@ -2853,6 +3887,9 @@ def find_mods(progress=None):
     except Exception as e:
         problems.append("gta6-mods.fr: " + short_err(e))
 
+    # the same mod on GitHub/GTAHub and gta6-mods.fr: one card with every source (Download picks the newest)
+    _merge_twins(found)
+
     # vicemods6.com and libertycity.net: many of their mods are also on GitHub / gta6-mods.fr; those stay one card
     # (the one that can be checked for updates best), with the other sites' links on it
     names = {}
@@ -2875,7 +3912,7 @@ def find_mods(progress=None):
         n = _same_mod_name(it["name"])
         twin = names.get(n) if len(n) >= 5 else None
         if twin and twin != it["key"]:
-            found[twin].setdefault("also", []).append({"source": it["source"], "url": it["url"]})
+            found[twin].setdefault("also", []).append({"source": it["source"], "url": it["url"], "key": it["key"], "full_name": it["full_name"]})
             if not found[twin].get("thumb") and it.get("thumb"):
                 found[twin]["thumb"] = it["thumb"]
             continue
@@ -2958,7 +3995,7 @@ def mods_view():
         fs = it.get("first_seen") or ""
         it["unread"] = fs > ack and fs >= fresh and it["key"] not in read
         it["hidden_by_you"] = it["key"] in hide
-        it["tracked"] = it["key"] in tk
+        it["tracked"] = it["key"] in tk or any(a.get("key") in tk for a in it.get("also") or [])
     return res
 
 
@@ -3006,7 +4043,7 @@ def runner_news(progress=None):
     except Exception as e:
         problems.append("PortWatch: " + short_err(e))
     settings = load_settings()
-    mine = {e["source"]["github"].lower() for e in load_tracked()["mods"] if e["source"].get("github")}
+    mine = {s["github"].lower() for e in load_tracked()["mods"] for s in mod_sources(e) if s.get("github")}
     picks = []
     for key, b in (pw.get("builds") or {}).items():
         if b.get("status") == "retired" or (b.get("testers") or 0) < settings["min_testers"]:
@@ -3391,6 +4428,15 @@ def vodka_cars_restore(progress=None, force=False, swap=True):
         os.remove(os.path.join(VODKA_EXE_BACKUPS, f))
     shutil.copy2(new, exe + ".new")
     os.replace(exe + ".new", exe)
+    # the game reads its replacement shaders from release\shader-replace (the launcher's copy, refreshed only by a
+    # successful launcher build): bring the ones this source built along, or 0.9 lighting breaks on 0.8 shaders
+    built = os.path.join(src, "target", "shader-replace")
+    live = os.path.join(paths["runner"], "shader-replace")
+    if os.path.isdir(built) and os.path.isdir(live):
+        shutil.copytree(live, os.path.join(VODKA_EXE_BACKUPS, "shader-replace-%s" % ts))
+        for f in os.listdir(built):
+            if os.path.isfile(os.path.join(built, f)):
+                shutil.copy2(os.path.join(built, f), os.path.join(live, f))
     _VODKA_CARS.clear()
     ok = vodka_has_cars(paths)
     _history("Vodka car support restored (old vodka.exe kept as %s)" % back)
@@ -3410,6 +4456,8 @@ th{{color:#9aa0aa;font-weight:600;font-size:13px}}
 .card{{background:#1d2027;border:1px solid #2b2f38;border-radius:8px;padding:12px 14px;margin:8px 0}}
 .card b{{font-size:15px}} .meta{{color:#9aa0aa;font-size:12px;margin-top:4px}} .new{{background:#f0c46c;color:#111;border-radius:4px;padding:1px 6px;font-size:11px;margin-left:6px}}
 .tags{{color:#8b93a1;font-size:12px}} details summary{{cursor:pointer;color:#9aa0aa;margin:14px 0 6px}} .note{{color:#9aa0aa;font-size:13px}}
+details.more summary{{margin:0;list-style:none}} details.more summary::-webkit-details-marker{{display:none}} details.more .tg{{color:#7fb6ff;margin-left:4px}}
+details.more .tg::before{{content:"Show details"}} details.more[open] .tg::before{{content:"Hide"}} details.more[open] .ell{{display:none}} details.more .rest{{margin-top:3px;overflow-wrap:anywhere}}
 </style></head><body>{body}</body></html>"""
 
 
@@ -3418,6 +4466,28 @@ def write_report(name, title, body):
     with open(path, "w", encoding="utf-8") as f:
         f.write(PAGE.format(title=esc(title), body=body))
     return path
+
+
+def note_html(text, cls="meta"):
+    """A long note for the reports: the first sentence (or about 120 characters) shows, the rest folds under
+    "Show details" (same rule as noteBlock in app\\index.html; the text itself is unchanged)."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    if len(t) <= 160:
+        return "<div class='%s'>%s</div>" % (cls, esc(t))
+    cut, mid = -1, False
+    for m in re.finditer(r"[.!?](?=\s)", t):
+        if m.start() + 1 > 160:
+            break
+        if m.start() + 1 >= 30:
+            cut = m.start() + 1
+            break
+    if cut < 0:
+        cut = t.rfind(" ", 0, 121)
+        cut, mid = (cut if cut >= 60 else 120), True
+    return ("<details class='more %s'><summary>%s%s<span class='tg'></span></summary><div class='rest'>%s</div></details>"
+            % (cls, esc(t[:cut]), "<span class='ell'>…</span>" if mid else "", esc(t[cut:].strip())))
 
 
 def cmd_updates(args):
@@ -3434,7 +4504,7 @@ def cmd_updates(args):
             "<tr><th>Mod</th><th>On this PC</th><th>Newest release</th><th>Status</th><th>How to update</th></tr>"]
     for r in res["rows"]:
         latest = ("<a href='%s'>%s</a><div class='meta'>%s</div>" % (esc(r["url"]), esc(r["title"]), esc(local_date(r["date"])))) if r["url"] else "-"
-        note = "<div class='meta bad'>%s</div>" % esc(r["note"]) if r["note"] else ""
+        note = note_html(r["note"], "meta bad")
         body.append("<tr><td><b>%s</b></td><td>%s%s</td><td>%s</td><td class='%s'>%s</td><td class='note'>%s</td></tr>"
                     % (esc(r["name"]), esc(r["installed"]), note, latest, r["cls"], esc(r["status"]), esc(r["how"])))
     body.append("</table>")
@@ -3518,11 +4588,188 @@ def cmd_paths(args):
         print("\nNot set up yet: run  gta6tools.py paths detect  or open Orion and use Settings > Folders.")
 
 
+# ---------------------------------------------------------------- read-time patch mods, and loaders that switch each other off
+# Vodka keeps decoded dstorage reads in vodka\cache\dstorage keyed by a file's path, size and write time, not by the
+# bytes it read. Mods that change bytes at read time (Real Car Logos' carswap.dll, s21carloader.dll,
+# Czft's carloader.dll pictures) don't touch the game files, so a decode cached under one set of them is served under
+# another, which can crash the game. Orion moves the cache aside whenever that set changes, keeping one older copy.
+READ_PATCH_DLLS = ("carswap.dll", "s21carloader.dll", "carloader.dll")
+READ_PATCH_SERVED = {"carswap.dll": (("carswap", ".carpatch"),), "s21carloader.dll": (("s21carloader\\cache", ".carpatch"),),
+                     "carloader.dll": (("carloader", ""),)}
+DSTORAGE_LOG = os.path.join(STATE, "dstorage-rotations.log")
+
+
+def _vodka_home(paths):
+    mods = in_folder(paths, "larp_mods")
+    return os.path.dirname(mods) if mods else ""
+
+
+def read_patch_fingerprint(paths):
+    """(fingerprint, inputs): every read-time patch DLL that is on, and the files it serves (name, size, write time)."""
+    mods = in_folder(paths, "larp_mods")
+    items = []
+    if not mods or not os.path.isdir(mods):
+        return None, items
+    for dll in READ_PATCH_DLLS:
+        p = os.path.join(mods, dll)
+        if not os.path.isfile(p):
+            continue
+        st = os.stat(p)
+        items.append([dll, st.st_size, int(st.st_mtime)])
+        for sub, ext in READ_PATCH_SERVED[dll]:
+            d = os.path.join(mods, sub)
+            if os.path.isdir(d):
+                for n in sorted(os.listdir(d)):
+                    q = os.path.join(d, n)
+                    if os.path.isfile(q) and n.lower().endswith(ext) and not n.lower().endswith(".log"):
+                        st = os.stat(q)
+                        items.append([sub + "\\" + n, st.st_size, int(st.st_mtime)])
+    for n in sorted(os.listdir(mods)):  # s21 cars: <mods>\<car>.dll beside <mods>\<car>\s21car.json
+        if n.lower().endswith(".dll") and os.path.isfile(os.path.join(mods, n[:-4], "s21car.json")):
+            items.append(["car:" + n, 0, 0])
+    return hashlib.sha256(json.dumps(items).encode()).hexdigest()[:16], items
+
+
+def _dstorage_log(msg):
+    os.makedirs(STATE, exist_ok=True)
+    with open(DSTORAGE_LOG, "a", encoding="utf-8") as f:
+        f.write("%s  %s\n" % (dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg))
+
+
+def dstorage_status(paths=None):
+    paths = paths if paths is not None else load_tracked()["paths"]
+    home = _vodka_home(paths)
+    rec = load_json(os.path.join(home, "cache", "dstorage-profile.json"), None) if home else None
+    fp, items = read_patch_fingerprint(paths)
+    prev = sorted(n for n in os.listdir(os.path.join(home, "cache")) if n.startswith("dstorage.prev-")) \
+        if home and os.path.isdir(os.path.join(home, "cache")) else []
+    return {"fingerprint": fp, "cache_built_under": (rec or {}).get("fingerprint"), "match": bool(rec) and rec.get("fingerprint") == fp,
+            "inputs": items, "older_kept": prev, "log": DSTORAGE_LOG}
+
+
+def dstorage_sync(paths=None, why=""):
+    """After read-patch mods changed: move Vodka's dstorage cache aside (one older copy kept, the one before it removed)
+    so the game decodes afresh. Returns a sentence for the user, or "" when nothing had to change. Game must be closed."""
+    paths = paths if paths is not None else load_tracked()["paths"]
+    home = _vodka_home(paths)
+    if not home or not os.path.isdir(home):
+        return ""
+    cache_dir = os.path.join(home, "cache")
+    if not os.path.isdir(cache_dir):   # no cache, so nothing in it can be stale
+        return ""
+    cache, rec_path = os.path.join(cache_dir, "dstorage"), os.path.join(cache_dir, "dstorage-profile.json")
+    fp, items = read_patch_fingerprint(paths)
+    if fp is None:
+        return ""
+    rec = load_json(rec_path, None)
+    if rec and rec.get("fingerprint") == fp:
+        return ""
+    if game_running():
+        _dstorage_log("NOT rotated (game running) fp %s -> %s%s" % ((rec or {}).get("fingerprint"), fp, " (%s)" % why if why else ""))
+        return " Vodka's cache still has reads from the old patch set: close the game, then run 'py gta6tools.py dstorage sync' to clear it."
+    if not rec:  # first sight: Orion doesn't know what the cache was built under, so it starts fresh once
+        old = "unknown"
+    else:
+        old = rec["fingerprint"]
+    moved = ""
+    if os.path.isdir(cache) and os.listdir(cache):
+        for n in os.listdir(cache_dir):  # one older cache is kept: the one before it goes
+            if n.startswith("dstorage.prev-"):
+                shutil.rmtree(os.path.join(cache_dir, n), ignore_errors=True)
+                _dstorage_log("removed the older cache %s" % n)
+        moved = "dstorage.prev-%s-%s" % (old, dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        os.rename(cache, os.path.join(cache_dir, moved))
+    os.makedirs(cache_dir, exist_ok=True)   # (a runner that never made a cache yet)
+    save_json(rec_path, {"fingerprint": fp, "when": now_iso(), "why": why, "inputs": items})
+    _dstorage_log("rotated: cache built under %s -> %s for %s%s" % (old, moved or "(no cache to move)", fp, " (%s)" % why if why else ""))
+    _history("Vodka dstorage cache %s (read-patch mods changed%s)" % ("moved to " + moved if moved else "marked fresh", ": " + why if why else ""))
+    return (" Vodka's file cache was moved aside (%s) because the read-patch mods changed, so the first load builds it"
+            " again and takes longer." % moved) if moved else ""
+
+
+# -- install guard: loaders that would switch another mod off
+def _hookscan():
+    import hookscan
+    return hookscan
+
+
+def _mods_on_scan(paths, skip=()):
+    """hookscan of every DLL that is on in the mods folder (not .off), minus the names in skip."""
+    mods = in_folder(paths, "larp_mods")
+    out = []
+    if not mods or not os.path.isdir(mods):
+        return out
+    hs = _hookscan()
+    for n in sorted(os.listdir(mods)):
+        if n.lower().endswith(".dll") and n.lower() not in skip:
+            try:
+                r = hs.scan(os.path.join(mods, n))
+            except OSError:
+                r = None
+            if r:
+                out.append(r)
+    return out
+
+
+def loader_guard(root, files, data, target=None, dest=None):
+    """(notes, hold): what the DLL/ASI files of a mod would do to the loaders that are on. hold is the reason the
+    install needs a second yes (it would switch something off), or None."""
+    paths = data["paths"]
+    hs = _hookscan()
+    mods = in_folder(paths, "larp_mods")
+    kinds = {}
+    for f in files:
+        if f.lower().endswith((".dll", ".asi")):
+            try:
+                r = hs.scan(os.path.join(root, *f.split("/")))
+            except OSError:
+                r = None
+            if r and r["findings"]:
+                kinds[f] = {x["kind"] for x in r["findings"]}
+    if not kinds:
+        return [], None
+    # what this mod replaces is not "another" loader (an update of the same mod)
+    own = {f.rsplit("/", 1)[-1].lower() for f in files}
+    if target:
+        tm = next((m for m in data["mods"] if m["name"] == target), {})
+        own |= {os.path.basename(expand(x, paths)).lower() for x in (tm.get("toggle") or {}).get("files", [])}
+        own |= {os.path.basename(expand(tm.get("installed", {}).get("path", ""), paths)).lower()} - {""}
+    on = _mods_on_scan(paths, skip=own)
+    on_kinds = {r["file"]: {x["kind"] for x in r["findings"]} for r in on}
+    notes, holds = [], []
+    loader_on = any("stream-loader" in k for k in on_kinds.values())
+    for f, k in sorted(kinds.items()):
+        n = f.rsplit("/", 1)[-1]
+        if "stream-hook" in k and "stream-loader" not in k:
+            if loader_on:
+                holds.append("%s hooks the game's streamed-file register, which the vicerpf_mods loader has to find untouched: "
+                             "with both in, the loader turns loose files off, so the mods it serves (Two-Car Garages, loose "
+                             "car models) stop working." % n)
+            else:
+                notes.append("%s hooks the game's streamed-file register: if the vicerpf_mods loader goes back in, one of "
+                             "the two stops working." % n)
+        if "read-hook" in k:
+            others = [x for x, ok in on_kinds.items() if "read-hook" in ok]
+            if others:
+                holds.append("%s and %s both serve .carpatch patches by taking over the game's file reads; only the one "
+                             "loaded last works, so the other's patches stop. Switch one of them off." % (n, " and ".join(others)))
+            notes.append("%s changes game bytes as they are read: Orion moves Vodka's file cache aside after installing it, "
+                         "so the first load is slower." % n)
+    return notes, (" ".join(holds) or None)
+
+
+def cmd_dstorage(args):
+    if args and args[0] == "sync":
+        print(dstorage_sync(why="by hand").strip() or "The cache already matches the read-patch mods.")
+    else:
+        print(json.dumps(dstorage_status(), indent=1))
+
+
 def main():
     cmds = {"paths": cmd_paths, "updates": cmd_updates, "newmods": cmd_newmods, "runners": cmd_runners, "achievements": cmd_achievements,
             "watch": lambda a: print(watch_add(a[0] if a else "", a[1] if len(a) > 1 else "")["msg"]),
             "unwatch": lambda a: print(watch_remove(" ".join(a))["msg"]),
-            "vise-fix": lambda a: print(vise_fix()["msg"])}
+            "vise-fix": lambda a: print(vise_fix()["msg"]), "dstorage": cmd_dstorage}
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__)
         return

@@ -18,8 +18,9 @@
       "how_to_update": "Watching only."
     },
     {
-      "name": "A gta6-mods.fr mod",
+      "name": "A gta6-mods.fr mod that is on GitHub too",
       "source": {"gta6modsfr": "mod-slug"},
+      "extra_sources": [{"github": "owner/same-mod"}],
       "installed": {"type": "none", "label": "not installed (watching)"},
       "how_to_update": "Download it from its gta6-mods.fr page."
     },

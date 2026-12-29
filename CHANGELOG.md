@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+- Several launchers side by side: a switch at the top of My mods shows Vodka, Tequila or Darner, each with its own list,
+  on/off switches and presets. The runner in Settings > Folders stays the main one: mods are installed and updated there.
+  The others are found by themselves (or set in Settings > Folders). Switching a mod on in one that doesn't have it copies
+  it from the main one; mods whose copy differs are marked, with Copy / Copy all; Switch all off parks everything. Each
+  launcher keeps its own settings files. A mod installed while another launcher is shown goes into that one and stays off
+  in the main one. In `tracked.json`, `with` names extra folders a mod needs and `only` the launchers it works in.
+- The installer no longer refuses a mod just because an installer or helper program is in its zip: when the plain mod
+  files are there too, they go in and the program is left out, never run. Installer-only mods, game-archive mods and
+  unclear layouts are still refused.
+- Update checks: an unchanged GitHub answer read through curl no longer shows as "couldn't check", and messages say
+  when a page is gone or taken down. A download that breaks off is no longer kept as if it were whole.
+- The game counts as running when any of the launchers is.
+- Presets: named sets of which mods are on, with a selector at the top of My mods (apply, save current as new or
+  over an existing one, rename, delete; shows the matching preset or "custom"). Applying switches only the mods
+  that differ, off before on; mods a preset doesn't list are left alone. The game must be closed to apply.
+- Turning a car pack on is refused while another installed pack replaces the same car (switch that one off first).
+- One mod on several sites: a mod can have `extra_sources` besides its main page. Update checks read every one,
+  Download uses the site with the newest version (a direct download wins a tie), and the button opens a menu to pick
+  the site yourself. A mod page that links the mod's own GitHub / GTAHub repo adds it as a second source.
+- Repos: the same mod on GitHub / GTAHub and gta6-mods.fr is one card with links to each site; gta6-mods.fr mods show
+  their author; a "By category" view.
+- Failed downloads and installs: a list under Install a mod (instead of "In your Downloads") with the reason and
+  Retry, Open page and Dismiss. A row goes away when the mod installs.
+- "Install with 6Mods" links: fixed every download being refused ("no 200"), and gta6-mods.fr's own file storage is
+  accepted as the end of a redirect.
+- Downloads fall back to Windows' curl when Python's certificate list is out of date (certificates are still checked).
+- Version comparison understands `v1.3` = `1.3.0` = `name-v1.3`, dates, and alpha / beta / rc numbers.
+- The installer warns before a mod that would switch off another loader (streamed-file and `.carpatch` hooks), and asks
+  again before installing it. It also explains add-on cars for s21's CarLoader, refuses a VISE texture override that
+  changes the same texture as an installed one, and accepts releases laid out as `bin\mods`, `bin\plugins`.
+- When read-time patch mods (carswap.dll, s21carloader.dll, carloader.dll) change, Vodka's `cache\dstorage` is moved
+  aside, so the game doesn't use reads from the old set. One older copy is kept. `gta6tools.py dstorage` shows it.
+- vicerpf_mods loader: watch its GitHub page and Orion shows the installed version (by SHA-256) and can update it in
+  place, with Undo.
+- Restore car support also copies the shaders that belong to the new build (the old ones are kept).
+- Long notes fold under "Show details". A failed update no longer risks the installed files, and two updates in the same
+  second keep separate backups. The GitHub token is never on a command line, also when curl is used.
+
 ## 1.0.0 (2026-12-20)
 
 First public release.

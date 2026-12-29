@@ -19,13 +19,25 @@ when they update, installs new ones after a safety check, and switches them on a
 - **My mods**: every mod you track, what's installed on this PC, its newest release, and a switch to turn it
   on or off. Switching off renames a mod's files to `.off` (or moves them into your backups folder), so nothing
   is ever deleted and switching on puts them back exactly.
+- **Presets**: save which mods are on as a named preset ("Save current as...", overwrite, rename, delete) and
+  switch between presets from the top of My mods. Applying one switches only the mods whose state differs
+  (off first, then on, so two car packs for the same car can swap); mods installed after a preset was saved
+  stay as they are. The selector shows which preset matches what's on now, or "custom". Stored in
+  `state\presets.json`.
 - **Install a mod**: pick a `.zip` / `.7z` / `.rar` / loose `.asi`, `.dll` or `.luau` (or paste a GitHub /
   GTAHub link). Orion unpacks it into a staging folder, runs the **safety check**, and shows where every file
   would go. Nothing is copied until you press Install, and nothing from a download is ever run. Updates keep
-  the old version in your backups folder and carry your changed `.ini` settings over.
+  the old version in your backups folder and carry your changed `.ini` settings over. If the mod would switch off
+  another loader you have on, Orion names it and asks again first. Downloads and installs that failed stay on a list
+  with the reason, Retry and Open page.
 - **Update checks** for mods from GitHub, GTAHub (git.gtahub.st), gta6-mods.fr, vicemods6.com,
-  libertycity.net and runners' own Forgejo sites.
-- **Repos**: a combined, searchable list of new mods from all of those sites.
+  libertycity.net and runners' own Forgejo sites. A mod that's on several sites is checked on each of them: Download
+  offers the newest version, or lets you pick the site.
+- **Repos**: a combined, searchable list of new mods from all of those sites. The same mod on GitHub / GTAHub and
+  gta6-mods.fr is one card.
+- **Several launchers**: with Tequila or Darner next to your main runner, a switch at the top of My mods shows each one's
+  own mods, on/off switches and presets. Copy a mod from the main runner with one click; the main one is never changed by
+  the others' switches.
 - **Runner news**: newest releases of the runners/forks people actually use (PortWatch's community list).
 - **Achievement guard** (for the SumoNoir Achievements mod): when an online session reports every achievement
   at once, Orion puts your real progress back when the game closes. Backups of every change are kept.
@@ -33,6 +45,10 @@ when they update, installs new ones after a safety check, and switches them on a
   other mod. They need a small patch to the Vodka runner, which Orion can re-apply and rebuild after a Vodka
   update ("Restore car support"), and Orion warns you when an update dropped it. See
   [patches/README.md](patches/README.md).
+- **vicerpf_mods loader**: watch `https://github.com/0x000NULL/vicerpf-modloader` and Orion shows which version you
+  have, updates it in place (checked against the release's SHA-256) and can undo the update.
+- **Vodka's file cache**: when a mod that patches the game's files as they are read goes on, off or in, Orion moves
+  Vodka's `cache\dstorage` aside so old reads aren't used (the next start is slower, one older copy is kept).
 - **VISE car-hook switch** (experimental): edits one byte pattern in VISE's profile so SixM can register cars;
   VISE's own car spawning is off while it's applied.
 - **"Install with 6Mods" links**: optionally, gta6-mods.fr's install button can hand the mod to Orion (you still
@@ -78,6 +94,7 @@ py -3 gta6tools.py updates         & rem check your mods (writes reports\updates
 py -3 gta6tools.py newmods         & rem look for new gameplay mods
 py -3 gta6tools.py watch https://github.com/owner/mod
 py -3 gta6tools.py achievements fix
+py -3 gta6tools.py dstorage        & rem does Vodka's file cache match the patch mods that are on
 ```
 
 ## Configuration
@@ -93,8 +110,11 @@ All of it is in the app (Settings). Under the hood:
 They live next to `gta6tools.py`, or in the folder named by the `ORION_HOME` environment variable. All of them are
 in `.gitignore`: never commit them (your mod list and paths are personal).
 
+A mod in `tracked.json` has one `source` and, if it's on other sites too, a list of `extra_sources` in the same form
+(`{"github": "owner/repo"}`, `{"gta6modsfr": "mod-slug"}`, ...).
+
 Folder settings (`paths`): `game`, `runner` (the folder with `vodka.exe`), `larp_mods` (the runner's own `.dll`
-mod folder), `achievements_dir`, `downloads`, `mod_backups`, `runner_source` (optional, for car support),
+mod folder), `achievements_dir`, `downloads`, `mod_backups`, `tequila` and `darner` (optional, other launchers), `runner_source` (optional, for car support),
 `americas_exe` (optional). Environment variables like `%LOCALAPPDATA%` work in them.
 
 Optional keys (Settings > Keys, or environment variables of the same name):
@@ -124,7 +144,7 @@ injecting into other programs, packing); and every change is reversible from bac
 - **gta6-mods.fr**: its public WordPress REST list and mod pages. Downloads sit behind a Cloudflare human check:
   Orion never tries to get past it. It opens the download page in your browser (and picks the file up from your
   Downloads folder), or receives the one-time link the site's own "Install with 6Mods" button creates after you pass
-  the check.
+  the check. That link may end at the site's own file storage; no other host is accepted.
 - GitHub release files are downloaded only from github.com / git.gtahub.st over HTTPS, 1 GB at most.
 - Each site can be switched off in Settings.
 

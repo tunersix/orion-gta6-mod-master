@@ -6,6 +6,7 @@ While it's open, the achievement guard undoes online mass unlocks whenever the g
 import ctypes
 import datetime as dt
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, ROOT)
 
 import gta6tools as T  # noqa: E402
+import launchers as L  # noqa: E402
 import webview  # noqa: E402
 
 LOG = os.path.join(T.STATE, "app.log")
@@ -105,7 +107,7 @@ class Api:
         with self._lock:
             ev, self._events = self._events, []
             out = {"events": ev, "progress": dict(self._progress), "busy": sorted(self._busy),
-                   "game": bool(self._game), "rate": dict(T.RATE)}
+                   "game": bool(self._game), "game_name": self._game_name(), "rate": dict(T.RATE)}
         links = T.links_take()   # "Install with 6Mods" on gta6-mods.fr
         if links:
             out["links"] = links
@@ -118,21 +120,23 @@ class Api:
 
     def _paths(self):
         p = T.load_tracked()["paths"]
-        return {"mods": p.get("larp_mods"), "runner": p.get("runner"), "game": p.get("game"),
+        on = L.current()
+        here = on.paths if on else p   # the launcher being shown: the footer's folder buttons follow it
+        return {"mods": here.get("larp_mods"), "runner": on.home if on else p.get("runner"), "game": p.get("game"),
                 "tools": T.DATA, "backups": T.ACH_BACKUPS, "achievements": p.get("achievements_dir"),
                 "downloads": T.downloads_dir(), "mod_backups": T.expand("{mod_backups}", p), "americas": p.get("americas_exe")}
 
     # ---- data
     def load(self):
         log("window loaded")
-        return {"updates": T.manager_view(), "mods": T.mods_view(), "runners": T.runners_view(), "catalog": T.catalog_view(),
+        return {"updates": L.view(), "mods": T.mods_view(), "runners": T.runners_view(), "catalog": T.catalog_view(),
                 "ach": T.ach_status(), "settings": T.public_settings(), "startup": os.path.exists(STARTUP_LNK),
                 "folders": T.paths_view(), "links": link_handler_state(), "version": T.VERSION,
-                "cars": T.vodka_cars_status(),
+                "cars": T.vodka_cars_status(), "failed": T.failed_view(),
                 "paths": self._paths()}
 
     def refresh_updates(self):
-        return self._job("updates", T.check_updates)
+        return self._job("updates", lambda p: (T.check_updates(p), L.view())[1])
 
     def refresh_mods(self):
         r = self._job("mods", lambda p: (T.find_mods(p), T.mods_view())[1])   # the view inside the job: its errors are logged too
@@ -163,32 +167,90 @@ class Api:
     def watch_add(self, link, name=""):
         r = T.watch_add(link, name)
         if r["ok"]:
-            r["updates"] = self._job("updates", T.check_updates)
+            r["updates"] = self._job("updates", lambda p: (T.check_updates(p), L.view())[1])
         return r
 
     def manager(self):
-        return T.manager_view()
+        return L.view()
 
     def mod_set(self, name, on):
         with self._lock:
             if "updates" in self._busy:
                 return {"ok": False, "msg": "Wait for the update check to finish."}
-        r = T.mod_set(name, bool(on))
-        log("mod %s %s: %s" % (name, "on" if on else "off", r["msg"]))
-        r["updates"] = T.manager_view()
+        who = L.current()
+        r = who.set(name, bool(on)) if who else T.mod_set(name, bool(on))
+        log("mod %s %s%s: %s" % (name, "on" if on else "off", " in " + who.name if who else "", r["msg"]))
+        r["updates"] = L.view()
+        return r
+
+    # ---- launchers side by side (launchers.py): each has its own list, switches and presets
+    def _game_name(self):
+        k = L.running() if self._game else ""
+        return L.KINDS[k]["name"] if k else ""
+
+    def _launcher_do(self, what, fn):
+        """One change in the launcher being shown; nothing for the main one."""
+        with self._lock:
+            if "updates" in self._busy:
+                return {"ok": False, "msg": "Wait for the update check to finish."}
+        who = L.current()
+        if not who:
+            return {"ok": False, "msg": "This is the main launcher.", "updates": L.view()}
+        r = self._job("launcher", lambda p: fn(who))
+        r = r if "error" not in r else {"ok": False, "msg": r["error"]}
+        log("%s %s: %s" % (who.name, what, r["msg"]))
+        r["updates"] = L.view()
+        return r
+
+    def launcher_use(self, lid):
+        r = L.use(lid)
+        r["updates"] = L.view()
+        r["paths"] = self._paths()
+        return r
+
+    def launcher_copy(self, name):
+        return self._launcher_do("copy " + str(name), lambda w: w.copy(name))
+
+    def launcher_copy_all(self):
+        return self._launcher_do("copy all", lambda w: w.copy_all())
+
+    def launcher_all(self, on):
+        return self._launcher_do("all mods " + ("on" if on else "off"), lambda w: w.set_all(bool(on)))
+
+    # ---- presets (named sets of which mods are on)
+    def preset_apply(self, name):
+        with self._lock:
+            if "updates" in self._busy:
+                return {"ok": False, "msg": "Wait for the update check to finish."}
+        who = L.current()
+        r = T.preset_apply(name, who)
+        log("preset %s: %s" % (name, r["msg"]))
+        r["updates"] = L.view()
+        return r
+
+    def preset_save(self, name, overwrite=False):
+        r = T.preset_save(name, overwrite=bool(overwrite), on=L.current())
+        r["updates"] = L.view()
+        return r
+
+    def preset_rename(self, old, new):
+        r = T.preset_rename(old, new, L.current())
+        r["updates"] = L.view()
+        return r
+
+    def preset_delete(self, name):
+        r = T.preset_delete(name, L.current())
+        r["updates"] = L.view()
         return r
 
     def open_folder(self, name):
-        for row in T.manager_view()["rows"]:
+        for row in L.view()["rows"]:
             if row["name"] == name and row.get("folder") and os.path.isdir(row["folder"]):
                 os.startfile(row["folder"])
                 return {"ok": True}
         return {"ok": False, "msg": "No folder for that one on this PC."}
 
     # ---- installer
-    def downloads(self):
-        return T.downloads_list()
-
     def pick_file(self):
         try:
             got = webview.windows[0].create_file_dialog(
@@ -201,7 +263,10 @@ class Api:
     def install_inspect(self, path, link=None):
         src = T._source_from_link(link) if link else None
         r = self._job("install", lambda p: T.install_inspect(path, src, progress=p))
-        return r if "error" not in r else {"ok": False, "msg": r["error"]}
+        r = r if "error" not in r else {"ok": False, "msg": r["error"]}
+        if not r.get("ok"):
+            log("check %s: %s" % (os.path.basename(path or ""), r.get("msg")))
+        return T.failed_note(r, link=link, source=src, path=path, stage="check")
 
     def install_link(self, url):
         """A gta6mods:// link from the site's Install with 6Mods button: fetch the file, then the usual check."""
@@ -210,43 +275,100 @@ class Api:
             plan = T.install_inspect(got["path"], got["source"], progress=p)
             if got.get("name") and plan.get("ok") and plan.get("action") == "install":
                 plan["name"] = got["name"]
-            return plan
+            return T.failed_note(plan, got.get("name"), None, got["source"], got["path"], "check")
         r = self._job("install", job)
         log("6mods link %s: %s" % (T.redact_link(url), r.get("name") or r.get("msg") or r.get("error")))
-        return r if "error" not in r else {"ok": False, "msg": r["error"]}
-
-    def download_latest(self, name=None, link=None):
-        r = self._job("install", lambda p: T.download_latest(name, link, p))
-        if "error" in r:
-            return {"ok": False, "msg": r["error"]}
-        log("download %s: %s" % (name or link, r.get("downloaded") or r.get("msg")))
+        if "error" in r:   # the download itself (the link's one-time ticket isn't kept: the site's button makes a new one)
+            r = T.failed_note({"ok": False, "msg": r["error"]}, "Install with 6Mods download", stage="download")
         return r
+
+    def source_options(self, name=None, link=None):
+        """The sites a mod can be downloaded from, with what each one has now."""
+        try:
+            return T.source_options(name, link)
+        except Exception as e:
+            log("source options %s: %s" % (name or link, e))
+            return []
+
+    def download_latest(self, name=None, link=None, site=None):
+        r = self._job("install", lambda p: T.download_latest(name, link, p, site))
+        if "error" in r:
+            r = {"ok": False, "msg": r["error"]}
+        log("download %s%s: %s" % (name or link, " from " + site if site else "", r.get("downloaded") or r.get("msg")))
+        return T.failed_note(r, name, link, stage="check" if r.get("scan") else "download", site=site)
+
+    def download_waited(self, name, link=None):
+        """The page's 20 minutes of waiting for a browser download ran out: it goes on the failed list."""
+        T.failed_add(name, link, error="Waited 20 minutes for it to land in Downloads, and it never did.", stage="download")
+        return self.failed()
+
+    def failed(self):
+        return T.failed_view()
+
+    def failed_dismiss(self, key):
+        T.failed_dismiss(key)
+        return T.failed_view()
 
     def install_apply(self, sid, name=None, force=False):
         with self._lock:
             if "updates" in self._busy:
                 return {"ok": False, "msg": "Wait for the update check to finish."}
+        plan = T.load_json(os.path.join(T.INSTALLS, os.path.basename(sid or ""), "plan.json"), None) or {}
+        who = L.current()
+        had = {m["name"] for m in T.load_tracked()["mods"]}
         r = self._job("install", lambda p: T.install_apply(sid, name, bool(force)))
         if "error" in r:
             r = {"ok": False, "msg": r["error"]}
         log("install %s: %s" % (sid, r["msg"]))
         if r.get("ok") and r.get("name"):
+            for nm in {r["name"], plan.get("name")}:   # it's in: off the failed list
+                T.failed_clear(nm, plan.get("source"), plan.get("src_path") or plan.get("file"))
             try:  # its newest release, looked up now: the row shows up to date (or not) straight away
                 T.refresh_one(r["name"])
             except Exception:
                 log(traceback.format_exc())
-        r["updates"] = T.manager_view()
+        elif plan:
+            T.failed_note(r, plan.get("name"), None, plan.get("source"), plan.get("src_path") or plan.get("file"), "install")
+        if who and r.get("ok") and r.get("name"):
+            r["msg"] = self._install_here(who.id, r["name"], r["name"] not in had, r["msg"])
+        r["updates"] = L.view()
         return r
+
+    def _install_here(self, lid, name, new, msg):
+        """Installed while another launcher is shown: that launcher gets its copy, and a new mod stays off in the main one."""
+        who = L.get(lid)
+        c = who.copy(name) if who else None
+        if not c:
+            return msg
+        if c["ok"] and new:
+            T.mod_set(name, False)
+            return "Installed %s in %s. %s has it too, switched off." % (name, who.name, who.main_name)
+        log("copy to %s: %s" % (who.name, c["msg"]))
+        return "%s %s" % (msg, c["msg"])
 
     def mod_uninstall(self, name):
         r = T.mod_uninstall(name)
         log("uninstall %s: %s" % (name, r["msg"]))
-        r["updates"] = T.manager_view()
+        r["updates"] = L.view()
+        return r
+
+    def loader_update(self):   # the vicerpf_mods loader (serves loose and rebuilt archive files to the game)
+        r = self._job("loader", lambda p: T.loader_update(p))
+        if isinstance(r, dict) and "error" in r:
+            r = {"ok": False, "msg": r["error"]}
+        log("loader update: %s" % r.get("msg"))
+        r["updates"] = L.view()
+        return r
+
+    def loader_revert(self):
+        r = T.loader_revert()
+        log("loader undo: %s" % r["msg"])
+        r["updates"] = L.view()
         return r
 
     def watch_remove(self, name):
         r = T.watch_remove(name)
-        r["updates"] = T.manager_view()
+        r["updates"] = L.view()
         return r
 
     def mods_read(self, keys=None):
@@ -446,6 +568,10 @@ class Api:
         if not self._game:
             self._auto_fix("when the app started")
         time.sleep(3)   # the window first
+        try:
+            L.warm()
+        except Exception:
+            log(traceback.format_exc())
         self._cars_check()
         n = 0
         while True:
@@ -554,6 +680,9 @@ def main():
                           frameless=True, easy_drag=False)
     threading.Thread(target=api._guard_loop, daemon=True).start()
     log("app started")
+    # the window caches its page: after an Orion update it could keep showing the old one, so start with a fresh page cache
+    for sub in ("Cache", "Code Cache"):
+        shutil.rmtree(os.path.join(T.STATE, "webview", "EBWebView", "Default", sub), ignore_errors=True)
     webview.start(private_mode=False, storage_path=os.path.join(T.STATE, "webview"))
 
 
