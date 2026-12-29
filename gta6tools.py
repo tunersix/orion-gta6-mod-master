@@ -32,6 +32,7 @@ import hashlib
 import html
 import io
 import json
+import filecmp
 import os
 import re
 import shutil
@@ -61,7 +62,7 @@ RUNNERS_CACHE = os.path.join(STATE, "runners.json")
 SEEN_RUNNERS = os.path.join(STATE, "seen-runners.json")
 SETTINGS = os.path.join(STATE, "settings.json")
 GOOD = os.path.join(STATE, "achievements-good.txt")
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 UA = "Orion/%s (mod update checker)" % VERSION   # generic: no personal contact details
 GTAHUB = "https://git.gtahub.st"
 GTA6FR = "https://gta6-mods.fr"  # a WordPress mod site: its REST list of mods, and each mod's page for the version
@@ -2280,6 +2281,7 @@ def _dedup_name(fname):
 
 def _name_version(src_name):
     stem = os.path.splitext(_dedup_name(os.path.basename(src_name)))[0]
+    stem = re.sub(r"(?i)[-_ ]6mods$", "", stem)   # gta6-mods.fr's own ending: Subwoofer-1-6-4-6Mods.zip
     stem = re.sub(r"(?i)[-_ .](windows|win64|win32|win|x64|x86_64|amd64|release)(?=$|[-_ .])", "", stem)
     m = re.match(r"^(.*?)[-_ .]+v?(\d+(?:\.\d+)+(?:[-+.]?[A-Za-z0-9]+)*)$", stem) or \
         re.match(r"^(.*?)[-_ .]+v(\d+(?:[-_]\d+){1,3})$", stem, re.I) or \
@@ -2423,6 +2425,61 @@ def _simple_installer(root, runs):
             for k, v in re.findall(r"(?i)\b(enable_[a-z_]+)\s*=\s*(true|false)\b", text):
                 sets[k.lower()] = v.lower()
     return sets
+
+
+def _in_bin(f):
+    """A packed file's place in the runner folder: some zips keep everything in bin\\."""
+    f = f.replace("\\", "/").lower()
+    return f[4:] if f.startswith("bin/") else f
+
+
+def _own_helpers(runs, data):
+    """Programs in this zip that an installed mod already has in the same place (SUBWOOFER++'s MixSub++.exe plays its
+    bass): they're part of that mod, not an installer. The usual checks still refuse replacing another mod's files."""
+    inside = {_in_bin(r) for r in runs if "/" in _in_bin(r) and not INSTALLER_NAME.search(r.rsplit("/", 1)[-1])}
+    have = set()
+    for m in data["mods"] if inside else []:
+        t = m.get("toggle") or {}
+        if t.get("store"):
+            man = load_json(_manifest_path(m["name"]), None)
+            have |= {_in_bin(r) for r in (man["files"] if man else _store_files(expand(t["store"], data["paths"])))}
+    return inside & have
+
+
+def _packed_helpers(files, runs):
+    """Programs kept in a subfolder of the mod's own mods\\ or plugins\\ folder, beside its plugin: the plugin starts them,
+    so they go in with it (the preview says so). Not installers, scripts, or a program at the top of the zip."""
+    if not any(_in_bin(f).split("/")[0] in RUNNER_DIRS and f.lower().endswith(".asi") for f in files):
+        return set()
+    out = set()
+    for r in runs:
+        parts, name = _in_bin(r).split("/"), r.rsplit("/", 1)[-1]
+        if len(parts) >= 3 and parts[0] in ("mods", "plugins") and name.lower().endswith(".exe") \
+                and not INSTALLER_NAME.search(name) and not HELPER_NAME.search(os.path.splitext(name)[0]):
+            out.add("/".join(parts))
+    return out
+
+
+def _carry_edits(m, store):
+    """Put this mod's own edits (tracked.json "edits": file, find, put) into a new version. -> (how many went in, what didn't)"""
+    done, lost = 0, []
+    for e in m.get("edits") or []:
+        p = os.path.join(store, *e["file"].replace("\\", "/").split("/"))
+        try:
+            with open(p, encoding="utf-8", newline="") as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError):
+            text = ""
+        find, put = (x.replace("\n", "\r\n") if "\r\n" in text else x for x in (e["find"], e["put"]))
+        if put in text:
+            done += 1
+        elif text.count(find) == 1:
+            with open(p, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text.replace(find, put))
+            done += 1
+        else:
+            lost.append(e.get("what") or e["file"])
+    return done, lost
 
 
 INSTALLER_NAME = re.compile(r"(?i)install|setup|updat(e|er)\b")
@@ -3987,7 +4044,16 @@ def _plan(src, out, source, data):
     for b, who in SPECIAL.items():
         if b in base:
             return {"ok": False, "msg": "This is part of %s, which updates its own way: %s" % (who, _how(data, who))}
+    linux = [f for f in files if "/" in f and f.split("/")[0].lower() == "linux"]   # the same mod for Linux, in the same zip
+    if linux and len(linux) < len(files):
+        files, skipped = [f for f in files if f not in linux], skipped + linux
+        low = [f.lower() for f in files]
+        base = {f.rsplit("/", 1)[-1] for f in low}
     runs = [f for f in files if f.lower().endswith(RUNS)]
+    helpers = _own_helpers(runs, data) if runs else set()
+    brought = _packed_helpers(files, runs) - helpers
+    helpers |= brought
+    runs = [f for f in runs if _in_bin(f) not in helpers]
     vise_set, left_notes = {}, []
     if runs:
         vise_set = _simple_installer(root, runs)
@@ -4022,7 +4088,7 @@ def _plan(src, out, source, data):
         files, more = _list(root)
         skipped += ["bin/" + s for s in more]
         top_dirs, top_files = {f.split("/")[0].lower() for f in files if "/" in f}, [f for f in files if "/" not in f]
-    again = [f for f in files if f.lower().endswith(RUNS)]   # stepping into mods\ or bin\ listed the files again
+    again = [f for f in files if f.lower().endswith(RUNS) and _in_bin(f) not in helpers]   # stepping into mods\ or bin\ listed the files again
     if again:
         files, top_files = [f for f in files if f not in again], [f for f in top_files if f not in again]
         top_dirs = {f.split("/")[0].lower() for f in files if "/" in f}
@@ -4030,7 +4096,7 @@ def _plan(src, out, source, data):
     luau, asi, dll = of(".luau"), of(".asi"), of(".dll")
     if top_dirs and top_dirs <= set(RUNNER_DIRS) and not top_files:
         kind = "runner"
-        main = next((f for f in files if f.lower().endswith(LOOSE)), files[0])
+        main = next((f for f in files if f.lower().endswith(".asi")), None) or next((f for f in files if f.lower().endswith(LOOSE)), files[0])
     elif luau and not asi and not dll:
         kind, main = "vise-script", luau[0]
     elif asi and not luau:
@@ -4126,6 +4192,9 @@ def _plan(src, out, source, data):
             notes.append("VISE is off or missing, so this won't load until VISE is on.")
         elif any(f.lower().endswith(".luau") for f in files) and not luau_on:
             notes.append("VISE's Luau plugin (vise-luau.asi) is parked, so scripts won't run until it's back in plugins.")
+    if brought:
+        notes.append("It brings a program of its own, which goes in with it: %s. Orion doesn't run it, but the mod can. Only go on "
+                     "if you trust the mod." % ", ".join(sorted(f.rsplit("/", 1)[-1] for f in files if _in_bin(f) in brought)))
     notes += left_notes
     if runs and not left_notes:
         notes.append("Its install script (%s) isn't run: it copies these files%s, which this does instead%s." % (
@@ -4158,6 +4227,28 @@ def _clean_installs(hours=24):
             pass
 
 
+def _same_as_installed(data):
+    """For the safety check of an update: is this unpacked file byte for byte one that an installed mod already has?"""
+    have = {}
+    for m in data["mods"]:
+        t = m.get("toggle") or {}
+        if t.get("store"):
+            man, store = load_json(_manifest_path(m["name"]), None), expand(t["store"], data["paths"])
+            top = expand(t.get("dest", ""), data["paths"]) if man else store
+            for r in (man["files"] if man else _store_files(store)):
+                have.setdefault(_in_bin(r), []).append(os.path.join(top, r))
+
+    def same(rel, p):
+        for q in have.get(_in_bin(rel), []):
+            try:
+                if os.path.getsize(p) == os.path.getsize(q) and filecmp.cmp(p, q, shallow=False):
+                    return True
+            except OSError:
+                pass
+        return False
+    return same
+
+
 def install_inspect(path, source=None, progress=None):
     """Unpack a mod into a staging folder, check it is safe (modscan), and say what would be installed where.
     Changes nothing in the game."""
@@ -4175,7 +4266,7 @@ def install_inspect(path, source=None, progress=None):
             import modscan
             modscan.KEY_SOURCE = lambda: (secret("virustotal_api_key"), secret("malwarebazaar_auth_key"))
             scan = modscan.scan(path, None if os.path.splitext(path)[1].lower() in LOOSE else os.path.join(work, "files"),
-                                progress=lambda m: _p(progress, m))
+                                progress=lambda m: _p(progress, m), same=_same_as_installed(load_tracked()))
         except Exception as e:
             scan = {"verdict": "caution", "summary": "The safety check itself failed (%s), so this file is unchecked." % short_err(e),
                     "findings": [], "defender": "error"}
@@ -4377,6 +4468,9 @@ def _apply_update(data, plan, root, ts, main_key, installer):
                     fh.write(_ini_write(new_t, ch))
                 kept.append("%s (%d setting%s)" % (f.rsplit("/", 1)[-1], len(ch), "" if len(ch) == 1 else "s"))
         _save_ini_originals(name, root, plan["files"], prefix)
+        edits, lost = _carry_edits(m, store)
+        if edits:
+            kept.append("%d edit%s of your own" % (edits, "" if edits == 1 else "s"))
     except Exception as e:
         if os.path.isdir(old):  # (only when the old files were moved aside: else store is still the old one)
             shutil.rmtree(store, ignore_errors=True)
@@ -4417,7 +4511,8 @@ def _apply_update(data, plan, root, ts, main_key, installer):
     return {"ok": True, "name": name, "msg": "Updated %s to %s.%s%s The old version is kept in %s." % (
         name, plan["version"] or "the new version",
         " It takes effect next time the game starts." if was_on else " It's still off: switch it on when you want it.",
-        " Your settings carried over: %s." % ", ".join(kept) if kept else "", old)}
+        " Your settings carried over: %s." % ", ".join(kept) if kept else "", old)
+        + (" WARNING, your own edits that no longer fit this version and are not in it: %s." % ", ".join(lost) if lost else "")}
 
 
 def mod_uninstall(name):

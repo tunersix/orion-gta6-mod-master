@@ -418,9 +418,25 @@ def malwarebazaar(h, key):
 
 # ------------------------------------------------------------------ the whole check
 
-def scan(download, unpacked=None, online=True, progress=None):
-    """download: the file as downloaded. unpacked: the folder it was unpacked to (None for a loose file)."""
-    findings, details = [], []
+def microsoft_signed(path):
+    """Is this file unchanged since Microsoft signed it? Windows checks the signature."""
+    ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:ORION_SIGNED; "
+          "if ($s.Status -eq 'Valid') { $s.SignerCertificate.Subject }")
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    try:
+        r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True, timeout=30,
+                           creationflags=NO_WINDOW, env=dict(env, ORION_SIGNED=path))
+        return bool(re.search(r"(^|, )O=Microsoft Corporation(,|$)", r.stdout.strip()))
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def scan(download, unpacked=None, online=True, progress=None, same=None):
+    """download: the file as downloaded. unpacked: the folder it was unpacked to (None for a loose file).
+    same(rel, path): True for a file that is byte for byte one the installed version already has. How it looks inside
+    isn't reported again; Defender still checks it, and so do VirusTotal and MalwareBazaar, after the changed files."""
+    findings, details, unchanged = [], [], set()
 
     def add(level, file, what):
         f = {"level": level, "file": file, "what": what}
@@ -441,13 +457,19 @@ def scan(download, unpacked=None, online=True, progress=None):
         files = [download]
 
     say("Checking the files inside...")
-    programs = []
+    programs, known = [], []
     for p in files:
         rel = os.path.relpath(p, root).replace("\\", "/")
         low = rel.lower()
         name = os.path.basename(low)
         parts = name.split(".")
-        if len(parts) >= 3 and "." + parts[-1] in PE_EXT + SCRIPT_EXT and "." + parts[-2] in DOC_EXT + (".zip", ".rar", ".7z", ".mp4"):
+        if same and same(rel, p):
+            unchanged.add(rel)
+            if low.endswith(PE_EXT):
+                known.append(p)
+            continue
+        # (.dll and .asi don't run when opened, and .NET's own libraries are called System.Text.Json.dll)
+        if len(parts) >= 3 and "." + parts[-1] in PE_EXT + SCRIPT_EXT and parts[-1] not in ("dll", "asi") and "." + parts[-2] in DOC_EXT + (".zip", ".rar", ".7z", ".mp4"):
             add("danger", rel, "has a disguised double extension (a program pretending to be a %s file)" % parts[-2])
         if "\u202e" in rel:
             add("danger", rel, "hides its real extension with a right-to-left character")
@@ -477,6 +499,15 @@ def scan(download, unpacked=None, online=True, progress=None):
             check_luau(p, rel, add)
         elif low.endswith(RISKY_EXT):
             add("caution", rel, "is a %s file: those can run things when opened" % os.path.splitext(low)[1])
+
+    # Windows' and .NET's own debugging libraries do what a code injector does: Microsoft's valid signature settles it
+    for rel in sorted({f["file"] for f in findings if f["level"] == "danger" and "inject code" in f["what"]}):
+        if microsoft_signed(os.path.join(root, *rel.split("/"))):
+            findings[:] = [f for f in findings if not (f["file"] == rel and f["level"] == "danger" and "inject code" in f["what"])]
+            add("note", rel, "is one of Microsoft's own files (valid signature)")
+    programs += known
+    if unchanged:
+        add("note", os.path.basename(download), "%d of its %d files are the same as in the version you have" % (len(unchanged), len(files)))
 
     say("Asking Microsoft Defender...")
     status, threats, detail = defender([download] + ([unpacked] if unpacked else []))

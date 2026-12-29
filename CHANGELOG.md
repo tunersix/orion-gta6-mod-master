@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.1.1 (2026-12-29)
+
+- A program in a subfolder of a mod's own `mods\` or `plugins\` folder, beside its .asi plugin (SUBWOOFER++'s
+  MixSub++.exe), counts as one of the mod's files, and the preview names it. Orion never runs it. Installers and scripts
+  are treated as before.
+- In `tracked.json`, a mod's `edits` (a list of `what`, `file`, `find`, `put`) are text changes of your own that go into
+  every new version. `find` must be in the new file exactly once; otherwise the update says that edit isn't in it.
+- Safety check: files identical to the installed ones are no longer reported for how they look inside (Defender and the
+  hash lookups still cover them, changed files first), a .dll or .asi is no longer a "disguised double extension", and code injection functions in a file
+  with Microsoft's valid signature are a note instead of a danger.
+- A `Linux` folder beside the Windows files of a mod is left out.
+- The version is read from gta6-mods.fr names that end in -6Mods, and a package's main file is its .asi when it has one.
+
 ## 1.1.0 (2026-12-29)
 
 - Custom cars: a section in My mods for car packs, sorted by the GTA car each one replaces, with the real car, its picture
