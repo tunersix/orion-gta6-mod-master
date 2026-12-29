@@ -1,0 +1,21 @@
+# Pushing a tag like v1.1.0 makes the GitHub release: notes from docs/releases/<tag>.md, plus a zip of the app.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: grep -qx "VERSION = \"${TAG#v}\"" gta6tools.py && test -s "docs/releases/$TAG.md"
+      - name: Pack
+        run: git archive --format=zip --prefix="Orion-${TAG#v}/" -o "Orion-${TAG#v}.zip" HEAD
+      - name: Publish
+        run: gh release create "$TAG" "Orion-${TAG#v}.zip" --verify-tag --title "Orion ${TAG#v}" --notes-file "docs/releases/$TAG.md"

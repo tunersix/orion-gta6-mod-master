@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-29)
 
 - Custom cars: a section in My mods for car packs, sorted by the GTA car each one replaces, with the real car, its picture
   (hover to enlarge) and its version. When several packs replace one car, pick which one is on, or the game's own.

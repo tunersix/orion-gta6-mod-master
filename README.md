@@ -71,6 +71,9 @@ when they update, installs new ones after a safety check, and switches them on a
 
 ## Install and run
 
+Download the newest `Orion-<version>.zip` from [Releases](https://github.com/tunersix/orion-gta6-mod-master/releases), unzip
+it and run the last two lines below in its folder. Or with git:
+
 ```bat
 git clone https://github.com/<you>/orion-gta6-mod-master.git
 cd orion-gta6-mod-master
