@@ -240,7 +240,7 @@ const launchers = () => (S.updates && S.updates.launchers) || [];
 const multi = () => launchers().length > 1;
 const shownL = () => launchers().find(l => l.id === S.updates.launcher) || null;   // the one whose rows are on screen
 const isSide = () => { const l = shownL(); return !!l && !l.main; };               // not the main launcher: copies of its mods
-const mainName = () => (S.updates && S.updates.main_name) || "Vodka";
+const mainName = () => (S.updates && S.updates.main_name) || "your main launcher";
 const lName = () => (shownL() || {}).name || mainName();
 const inL = () => multi() ? " in " + lName() : "";                                 // " in Tequila", or nothing with one launcher
 const closeFirst = () => S.gameName ? "Close " + S.gameName + " first" : "Close the game first";
@@ -300,7 +300,7 @@ function launcherAct(d){
   switch(d.act){
     case "copy-one": if(!confirm(`Replace ${lName()}'s copy of ${d.name} with ${mainName()}'s?`)) return; return launcherDo("launcher_copy", d.name);
     case "copy-all": { const xs = canCopy().map(r => r.name); if(!xs.length || !confirm(`Replace ${lName()}'s copy of ${xs.length === 1 ? "this mod" : `these ${xs.length} mods`} with ${mainName()}'s?\n\n${xs.join(", ")}`)) return; return launcherDo("launcher_copy_all"); }
-    case "park-all": if(!confirm(`Switch all of ${lName()}'s mods off?\n\nNothing is deleted, and Put them back switches them on again. Your other launchers keep their mods.`)) return; return launcherDo("launcher_all", false);
+    case "park-all": if(!confirm(`Switch all of ${lName()}'s mods off?\n\nNothing is deleted, and Put them back switches them on again. Your other launchers keep their mods.${isSide() ? "" : "\n\nWhile they're off, single mods can't be switched, installed or updated here."}`)) return; return launcherDo("launcher_all", false);
     case "unpark-all": return launcherDo("launcher_all", true);
   }
 }
@@ -415,7 +415,7 @@ const renderCatalog = renderMods, renderCatList = renderModList;
 // ------------------------------------------------------------------ my mods (manager)
 const SORTS = [["recent","Recently updated"],["changed","Changed on this PC"],["updates","Updates first"],["name","Name"]];
 const GROUPS = [["app","Apps"],["on","On"],["off","Turned off"],["none","Watching (not installed)"]];
-const groupsNow = () => isSide() ? GROUPS.concat([["absent", `In ${mainName()}, not in ${lName()}`]]) : GROUPS;
+const groupsNow = () => isSide() ? GROUPS.concat([["absent", `In ${mainName()}, not in ${lName()}`]]) : GROUPS.concat([["other", `Not for ${mainName()} (kept, not used)`]]);
 // a launcher that isn't the main one: car packs that only work in the main one are left out (hidden_note says how many)
 const rowsNow = () => isSide() ? S.updates.rows.filter(r => !(r.car_pack && r.only)) : S.updates.rows;
 const tms = iso => iso ? new Date(iso).getTime() : 0;
@@ -431,7 +431,7 @@ function sortRows(rows){
 function swCell(r){
   const lock = S.game ? closeFirst() : (r.state === "mixed" && !(isSide() && r.can_toggle) ? "Some files are on and some off: put them all back one way by hand" : r.state === "missing" ? "Its files are gone" : "");
   return r.group === "app" ? '<span class="tag src" title="Apps can\'t be switched off here">app</span>'
-       : isSide() && r.only ? '<span class="meta" title="No switch here">-</span>'
+       : r.only ? '<span class="meta" title="No switch here">-</span>'
        : r.state ? `<label class="switch" title="${esc(lock || (r.state === "absent" ? `Turn on${inL()} (copies it from ${mainName()})` : (r.state==="on" ? "Turn off" : "Turn on") + inL()))}"><input type="checkbox" data-toggle="${esc(r.name)}" ${r.state==="on"?"checked":""} ${(!r.can_toggle || S.game || S.toggling)?"disabled":""}><span></span></label>`
        : '<span style="width:40px"></span>';
 }
@@ -765,6 +765,7 @@ function renderSettings(){
       <button data-act="f-detect" title="Look for the runner, game, achievements and launcher folders">Auto-detect</button></div>
       <div class="note">Where things are on this PC. Changes apply straight away (no restart). Type a path and press Enter, or use Browse.</div>
       ${folderRows()}</div>
+    ${launchersPanel()}
     <div class="panel"><h3>General</h3>
       <div class="setting">${sw("set-guard", s.guard)}<div class="txt"><b>Achievement guard</b><div>Undo online mass unlocks each time the game closes. Only matters while SumoNoir Achievements is on (needs the achievements folder above).</div></div></div>
       <div class="setting">${sw("set-startup", S.startup)}<div class="txt"><b>Start with Windows</b><div>Opens in the taskbar when you sign in, so the guard is always on. Close the window to stop it.</div></div></div>
@@ -797,6 +798,45 @@ function renderSettings(){
   $("#set-hours").onchange = e => setSetting("check_hours", Math.min(168, Math.max(0.25, parseFloat(e.target.value)||0.5)));
   $("#set-rhours").onchange = e => setSetting("runner_hours", Math.min(168, Math.max(0.25, parseFloat(e.target.value)||3)));
 }
+// ---- Settings > Launchers: the main one (mods are installed and updated there), and launchers of your own
+const LPLACES = [["mods", ".dll mods"], ["asi", ".asi mods"], ["vise", "VISE's folder (with plugins and scripts)"], ["loader", "VISE's loader file"]];
+function launchersPanel(){
+  const v = S.launchers, f = S.addL; if(!v) return "";
+  const dis = S.game || S.lBusy ? "disabled" : "";
+  return `<div class="panel" id="launchersPanel"><div class="toolbar" style="margin-bottom:4px"><h3 style="margin:0">Launchers</h3><span class="grow"></span>
+      ${S.lBusy ? '<span class="spin"></span>' : ""}<button data-act="l-guess" ${dis} title="Pick the program of a launcher that isn't in this list">Add a launcher...</button></div>
+    <div class="note">New mods and updates go into the main launcher. Changing it keeps every mod on or off as it is in each launcher, and changes nothing in the old one's folder.${S.game ? ` <b>${esc(closeFirst())} to change it.</b>` : ""}</div>
+    ${v.undo ? `<div class="note" style="margin-top:6px">Changed from ${esc(v.undo.from)} ${ago(v.undo.when)}. <button class="small ghost" data-act="l-undo" ${dis}>Take it back</button></div>` : ""}
+    ${v.launchers.map(l => `<div class="setting folder"><div class="txt"><b>${esc(l.name)}</b> ${l.main ? '<span class="tag trk">main</span>' : ""} <span class="meta">${esc(l.version || "")}</span>
+      <div>${l.folder ? esc(l.folder) : `Not found on this PC (${esc(l.exe)})`}</div>
+      <div class="fpath">${l.main || !l.folder ? "" : `<button class="small" data-act="l-main" data-id="${esc(l.id)}" ${dis}>Make it the main launcher</button>`}
+        ${l.main ? "" : `<button class="small ghost" data-act="l-folder" data-id="${esc(l.id)}" ${dis}>${l.folder ? "Change folder..." : "Find it..."}</button>`}
+        ${l.custom && !l.main ? `<button class="small ghost danger" data-act="l-remove" data-id="${esc(l.id)}" ${dis}>Remove from the list</button>` : ""}</div></div></div>`).join("")}
+    ${f ? `<div class="setting folder"><div class="txt"><b>Add ${esc(f.exe)}</b><div>${esc(f.home)}. Orion guessed where it keeps its mods from what's in that folder: check it against the launcher's own readme. Folders inside its own can be short (mods); empty means the launcher's folder itself.</div>
+      <div class="fpath"><input type="text" id="addL-name" value="${esc(f.name)}" aria-label="Name" spellcheck="false"></div>
+      ${LPLACES.map(([k, t]) => `<div class="fpath"><span class="note" style="min-width:250px">${esc(t)}</span><input type="text" id="addL-${k}" value="${esc(f.places[k])}" aria-label="${esc(t)}" spellcheck="false"></div>`).join("")}
+      <div class="fpath"><button class="small" data-act="l-add" ${dis}>Add it</button><button class="small ghost" data-act="l-cancel">Cancel</button></div></div></div>` : ""}</div>`;
+}
+async function launcherSetting(...args){
+  if(S.lBusy) return null;
+  S.lBusy = true; renderSettings();
+  const r = await call(...args);
+  S.lBusy = false;
+  if(r && !r.cancelled){ if(r.msg) toast(r.msg, r.ok ? "good" : "bad", r.ok ? 9000 : 12000); if(r.ok && args[0] === "launcher_add") S.addL = null; }
+  if(r && r.updates) applyFolders(r); else renderSettings();
+  return r;
+}
+async function launcherPick(d){
+  switch(d.act){
+    case "l-main": { const r = await call("launcher_main", d.id, true); if(!r) return; if(!r.ok) return toast(r.msg, "bad", 12000); return confirm(r.msg + "\n\nYou can take it back in this panel. Go on?") && launcherSetting("launcher_main", d.id); }
+    case "l-undo": return confirm("Go back to the main launcher from before, with everything as it was then?") && launcherSetting("launcher_undo");
+    case "l-folder": return launcherSetting("launcher_folder", d.id);
+    case "l-remove": return confirm("Take this launcher off Orion's list? Its folder and mods stay as they are.") && launcherSetting("launcher_remove", d.id);
+    case "l-guess": { const r = await call("launcher_guess"); if(!r || r.cancelled) return; if(!r.ok) return toast(r.msg, "bad", 9000); S.addL = r; return renderSettings(); }
+    case "l-cancel": S.addL = null; return renderSettings();
+    case "l-add": return S.addL && launcherSetting("launcher_add", S.addL.path, $("#addL-name").value, Object.fromEntries(LPLACES.map(([k]) => [k, $("#addL-" + k).value])));
+  }
+}
 // ---- Settings > Folders (also the first-run setup)
 const FSTATE = {ok:"ok", warn:"up", bad:"bad"};
 function folderRows(){
@@ -816,6 +856,9 @@ function applyFolders(r){
   if(!r) return;
   const wasFirst = S.folders && S.folders.first_run;
   if(r.folders) S.folders = r.folders;
+  if(r.launchers) S.launchers = r.launchers;
+  if(r.cars) S.cars = r.cars;
+  if(r.updates) setUpdates(r.updates);
   if(wasFirst && S.folders && !S.folders.first_run){ autoCheck(true); setInterval(() => autoCheck(false), 5 * 60000); }
   if(r.paths) S.paths = r.paths;
   $("#americasBtn").style.display = S.paths && S.paths.americas ? "" : "none";
@@ -848,7 +891,7 @@ function showModal(body, btns){
   $("#modalBtns").innerHTML = btns || '<button class="primary" data-act="modal-close">Got it</button>';
   $("#modal").classList.add("on");
 }
-const carsLost = () => !!(S.cars && !S.cars.on && S.cars.packs.length);
+const carsLost = () => !!(S.cars && S.cars.vodka !== false && !S.cars.on && S.cars.packs.length);
 function carsWarn(msg){   // the popup when Orion sees a Vodka update that dropped car support
   showModal(`<h3 class="bad">Vodka lost car support</h3><p>${esc(msg)}</p>
     <p>This happens when Vodka updates: the update rebuilds it without Orion's car-pack patch. Nothing is broken, and your car packs are still installed. Press <b>Restore car support</b> to rebuild Vodka with it (about 10 minutes, game closed). <a href="#" data-act="cars-info">What this does</a></p>`,
@@ -860,6 +903,7 @@ function carsBtn(small){
 }
 async function carsState(){
   const c = await call("vodka_cars_status"); const el = $("#carsState"); if(!c || !el) return;
+  if(c.vodka === false){ el.innerHTML = "Only with Vodka as the main launcher: car packs made this way (patches.txt) don't work in another one."; const b = el.parentNode.querySelector(".btns"); if(b) b.style.display = "none"; return; }
   el.innerHTML = (c.on ? '<b class="ok">On.</b> Vodka serves car packs.' : '<b class="bad">Off.</b> Vodka doesn\'t serve car packs right now, so they show their stock cars.')
     + (c.packs.length ? " Car packs turned on: " + c.packs.map(esc).join(", ") + "." : " No car packs turned on.")
     + (c.on ? " Press Restore after a Vodka update." : " Close the game and press Restore car support.");
@@ -908,6 +952,7 @@ async function act(b){
     case "americas": { const r = await call("launch_americas"); if(r && !r.ok) toast(r.msg, "bad"); else toast("Opening Americas Launcher...", "info", 2500); return; }
     case "open-path": { const r = await call("open_path", d.which); if(r && !r.ok) toast(r.msg, "bad"); return; }
     case "launcher": return useLauncher(d.id);
+    case "l-main": case "l-undo": case "l-folder": case "l-remove": case "l-guess": case "l-cancel": case "l-add": return launcherPick(d);
     case "copy-one": case "copy-all": case "park-all": case "unpark-all": if(S.game) return toast(closeFirst() + ".", "warn"); return launcherAct(d);
     case "watch": {
       const link = $("#watchLink").value.trim(), name = $("#watchName").value.trim();
@@ -1217,7 +1262,7 @@ async function init(){
   A = window.pywebview.api;
   const d = await call("load"); if(!d) return;
   Object.assign(S, {updates: d.updates, mods: d.mods, runners: d.runners, ach: d.ach, settings: d.settings, startup: d.startup, catalog: d.catalog, cars: d.cars,
-                    folders: d.folders, linkState: d.links, paths: d.paths || {}, version: d.version, failed: d.failed || []});
+                    folders: d.folders, launchers: d.launchers, linkState: d.links, paths: d.paths || {}, version: d.version, failed: d.failed || []});
   $("#americasBtn").style.display = S.paths.americas ? "" : "none";
   setGame(d.ach && d.ach.game_running);
   if(S.folders && S.folders.first_run) S.tab = "settings";   // first run: set the folders up first

@@ -100,6 +100,8 @@ def off():
     need(hashes(r["packs"], "store") == r["hashes"], "a parked pack file differs from before")
     r["state"] = "off"; T.save_json(REC, r); print("ALL CAR MODS ARE OFF. %d packs parked, %d files checked." % (len(r["packs"]), len(r["hashes"])))
 
+def spot(s): return T.in_folder(P, "larp_mods", "rpf", *s.split("/"))   # a badge store's place in the main launcher
+
 def on():
     need(not T.game_running(), "close the game first")
     r = T.load_json(REC, None); need(r and r["state"] in ("off", "partly"), "the car mods aren't switched off by this tool")
@@ -108,7 +110,7 @@ def on():
     for s, x in r["stores"].items():
         q = os.path.join(KEEP, "badge-stores", *s.split("/"))
         if os.path.exists(q):
-            need(not os.path.exists(x["path"]), "something else is at " + x["path"]); os.makedirs(os.path.dirname(x["path"]), exist_ok=True); os.rename(q, x["path"])
+            x["path"] = spot(s); need(not os.path.exists(x["path"]), "something else is at " + x["path"]); os.makedirs(os.path.dirname(x["path"]), exist_ok=True); os.rename(q, x["path"])
         need(fsha(x["path"]) == x["sha"], "badge store differs: " + s)
     if r["storetex_owned"]: T.save_json(T.STORETEX_OWNED, r["storetex_owned"])
     for m in D["mods"]:  # the loader serves the full-detail packs

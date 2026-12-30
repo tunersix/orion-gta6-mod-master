@@ -15,6 +15,12 @@ The desktop app, Orion (app\\Orion.pyw), uses these functions; they also work fr
   py gta6tools.py paths             show the configured folders and whether they look right
   py gta6tools.py paths detect      fill in the folders that can be found automatically
   py gta6tools.py paths set <key> <folder>   set one folder (keys: see "paths")
+  py gta6tools.py launchers                  your launchers, their folders, and which one is the main one
+  py gta6tools.py launchers main <id>        make another launcher the main one (game closed)
+  py gta6tools.py launchers undo             take the last change of main launcher back
+  py gta6tools.py launchers add <exe> [name]            add a launcher Orion doesn't know yet
+  py gta6tools.py launchers set <id> <place> <folder>   where it keeps things (places: home, mods, asi, vise, loader)
+  py gta6tools.py launchers remove <id>      forget a launcher you added
   py gta6tools.py badges            the full-detail car packs' badge textures and Orion's rebuilt stores
   py gta6tools.py badges rebuild    rebuild those stores in the loader's rpf folder now (game closed)
   py gta6tools.py cars-check        check every installed car pack's models against the game's 64 KB rule
@@ -62,7 +68,7 @@ RUNNERS_CACHE = os.path.join(STATE, "runners.json")
 SEEN_RUNNERS = os.path.join(STATE, "seen-runners.json")
 SETTINGS = os.path.join(STATE, "settings.json")
 GOOD = os.path.join(STATE, "achievements-good.txt")
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 UA = "Orion/%s (mod update checker)" % VERSION   # generic: no personal contact details
 GTAHUB = "https://git.gtahub.st"
 GTA6FR = "https://gta6-mods.fr"  # a WordPress mod site: its REST list of mods, and each mod's page for the version
@@ -166,6 +172,24 @@ def polite(url):
         time.sleep(wait)
 
 
+def _still_latest(url, body):
+    """At GitHub's hourly limit: is the release list kept from an earlier check still current? The project's own
+    releases/latest page answers that without the limit."""
+    m = re.match(r"https://api\.github\.com/repos/([^/]+/[^/]+)/releases", url)
+    if not m:
+        return False
+    page = "https://github.com/%s/releases/latest" % m.group(1)
+    try:
+        polite(page)
+        curl = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")   # (see http_get's end)
+        r = subprocess.run([curl, "-sSfL", "--max-time", "25", "-A", UA, "-o", "NUL", "-w", "%{url_effective}", page],
+                           capture_output=True, text=True, timeout=40, creationflags=0x08000000)
+        tag = urllib.parse.unquote(r.stdout.strip().partition("/releases/tag/")[2]) if r.returncode == 0 else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return bool(tag) and json.dumps(tag) in re.sub(r'"tag_name"\s*:\s*', '"tag_name":', body)
+
+
 def http_get(url, accept="application/vnd.github+json"):
     polite(url)
     headers = {"User-Agent": UA, "Accept": accept}
@@ -193,6 +217,8 @@ def http_get(url, accept="application/vnd.github+json"):
     except urllib.error.HTTPError as e:
         _note_rate(url, e.headers)
         if e.code == 304 and cacheable and hit:
+            return hit[1]
+        if e.code in (403, 429) and cacheable and hit and _still_latest(url, hit[1]):
             return hit[1]
         raise
     except urllib.error.URLError as e:
@@ -311,12 +337,13 @@ RUNNER_EXES = ("vodka.exe", "vodka-continued.exe", "tequila.exe", "tequila-nativ
 
 def game_running():
     names = process_names()
+    exes = set(RUNNER_EXES) | {k["exe"].lower() for k in launchers().values()}
     if names is not None:
-        return any(r in names for r in RUNNER_EXES)
+        return any(r in names for r in exes)
     try:
         out = subprocess.run(["tasklist", "/NH"], capture_output=True,
                              text=True, timeout=15, creationflags=NO_WINDOW).stdout
-        return any(r in out.lower() for r in RUNNER_EXES)
+        return any(r in out.lower() for r in exes)
     except Exception:
         return False
 
@@ -872,6 +899,216 @@ def load_tracked():
     return data
 
 
+# ---------------------------------------------------------------- launchers: the programs that run the game
+# One launcher is the MAIN one: mods are installed, updated and switched in its folders ({runner}, {larp_mods}). The others
+# get a view with switches of their own (launchers.py, which also changes which one is the main one).
+#   exe     the program that runs while you play, in its home folder; every other place is relative to home
+#   vise    the folder with VISE's plugins\, scripts\ and profiles\ ({runner})
+#   mods    the folder its .dll mods load from ({larp_mods}); asi: the one for .asi mods ({runner}\mods), when that's another
+#   loader  the file that starts VISE ({runner}\mods\vise-loader.dll), when that's another
+#   maps    other mod paths that belong somewhere else in it (the longest match wins)
+#   park    what is renamed to switch every mod of it off at once: (off name, on name)
+#   cache   it keeps decoded game files in cache\dstorage, stale once a mod that changes them changes (None: if the folder's there)
+#   like    a launcher it's the same as: mods made for that one work in it
+# Another launcher is one more entry here, or one added in Settings > Launchers (tracked.json, "launchers": {"<id>": {...}}).
+# On this PC: paths["main"] is the main one's id, paths["<id>"] a launcher's home, paths["<id>_mods"] its .dll mods folder
+# when that's outside home (Vodka's LARP_MODS_DIR). runner and larp_mods follow the main one.
+APART = "@mods"
+LAUNCHERS = {
+    "vodka": {"name": "Vodka", "exe": "vodka.exe", "cache": True},
+    "vodka-continued": {"name": "Vodka Continued", "exe": "vodka-continued.exe", "cache": True, "like": "vodka"},
+    "tequila": {"name": "Tequila", "exe": "tequila.exe", "loader": "xinput1_4.dll", "cache": True,
+                "park": [("mods.off", "mods"), ("vise_core.dll.off", "vise_core.dll"), ("xinput1_4.dll.off", "xinput1_4.dll")]},
+    "darner": {"name": "Darner", "exe": "darner.exe", "vise": "native", "asi": "mods", "loader": r"native\xinput1_4.dll", "cache": False,
+               "maps": {r"{runner}\mods\stream": r"native\mods\stream", r"{runner}\mods\mtx-radio": r"native\mods\mtx-radio",
+                        r"{runner}\mods\bluetooth-plus": r"native\mods\bluetooth-plus"},
+               "park": [("mods.off", "mods"), (r"native\xinput1_4.dll.off", r"native\xinput1_4.dll")]},
+}
+PLACES = ("mods", "asi", "vise", "loader")   # what a launcher added by hand can keep somewhere of its own
+_KNOWN, _WHERE = {}, {}
+
+
+def _below(top, name):
+    return top + "\\" + name if top else name
+
+
+def _launcher(k):
+    """A launcher's entry with every place filled in, and "maps" as a list, longest first."""
+    given, k = k, dict({"vise": "", "mods": "mods", "park": [], "cache": None}, **k)
+    apart = {}
+
+    def at(tag, v):   # a place outside home goes by a name of its own ("@mods"), so lists of files stay relative
+        v = os.path.normpath(os.path.expandvars(v)) if v else ""
+        if os.path.isabs(v):
+            apart["@" + tag] = v
+            return "@" + tag
+        return "" if v == "." else v
+    vise, mods = at("vise", k["vise"]), at("mods", k["mods"])
+    asi = at("asi", k["asi"]) if k.get("asi") is not None else _below(vise, "mods")
+    loader = at("loader", k["loader"]) if k.get("loader") else _below(asi, "vise-loader.dll")
+    maps = {"{larp_mods}": mods, "{runner}": vise}
+    if asi != _below(vise, "mods"):
+        maps[r"{runner}\mods"] = asi
+    if loader != _below(asi, "vise-loader.dll"):
+        maps[r"{runner}\mods\vise-loader.dll"] = loader
+    maps.update(k.get("maps") or {})
+    if k.get("custom") and "park" not in given:   # its mods folders and VISE's loader, when they're folders of its own
+        tops = [x for x in dict.fromkeys((mods, asi)) if x and not x.startswith("@")]
+        tops = [x for x in tops if not any(x != y and x.startswith(y + "\\") for y in tops)]
+        if tops and not loader.startswith("@") and not any(loader.startswith(x + "\\") for x in tops):
+            tops.append(loader)
+        k["park"] = [(x + ".off", x) for x in tops]
+    k.update(vise=vise, mods=mods, asi=asi, loader=loader, apart=apart, maps=sorted(maps.items(), key=lambda x: -len(x[0])))
+    return k
+
+
+def launchers():
+    """{id: its entry, every place filled in}: the launchers Orion knows, and the ones added by hand."""
+    try:
+        st = os.stat(TRACKED)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if "all" not in _KNOWN or _KNOWN["key"] != key:
+        own = (load_json(TRACKED, None) or {}).get("launchers") if key else None
+        every = {i: _launcher(k) for i, k in LAUNCHERS.items()}
+        for i, k in (own.items() if isinstance(own, dict) else ()):
+            k = dict(LAUNCHERS.get(i) or {}, **k) if isinstance(k, dict) else {}
+            if k.get("exe"):
+                every[i] = _launcher(dict(k, name=k.get("name") or i, custom=i not in LAUNCHERS))
+        _KNOWN.update(key=key, all=every)
+        _WHERE.clear()
+    return _KNOWN["all"]
+
+
+class Where:
+    """Where things are in one launcher on this PC: its home, its layout, and what is renamed while all its mods are off."""
+
+    def __init__(self, lid, home, paths):
+        k = launchers()[lid]
+        self.id, self.kind, self.home, self.away = lid, k, os.path.normpath(home), []
+        self.maps, self.mods, self.apart = k["maps"], k["mods"], dict(k["apart"])
+        own = paths.get(lid + "_mods")
+        if own and _norm(own) != _norm(self.path(self.mods)):   # its .dll mods folder is somewhere else (LARP_MODS_DIR)
+            self.mods, self.apart[APART] = APART, os.path.normpath(own)
+            self.maps = [(a, APART if a == "{larp_mods}" else b) for a, b in self.maps]
+        self.depth = max(a.count("\\") for a, _ in self.maps) + 1
+        self.away = [(off, on) for off, on in k["park"] if self._parked(off, on)]
+
+    def _parked(self, off, on):
+        a, b = os.path.join(self.home, off), os.path.join(self.home, on)
+        if not os.path.exists(a):
+            return False
+        return not os.path.exists(b) or (os.path.isdir(b) and not os.listdir(b))
+
+    def path(self, rel):
+        """A path inside this launcher, wherever it is right now (its mods folder is renamed while everything is off)."""
+        if rel.startswith("@"):
+            tag, _, rest = rel.partition("\\")
+            if tag in self.apart:
+                return _below(self.apart[tag], rest) if rest else self.apart[tag]
+        low = rel.lower()
+        for off, on in self.away:
+            if low == on.lower() or low.startswith(on.lower() + "\\"):
+                rel = off + rel[len(on):]
+                break
+        return self.home + "\\" + rel if rel else self.home
+
+    def rel(self, tmpl):
+        """Where a mod path ({runner}\\..., {larp_mods}\\...) belongs here, relative to home; None when it has no such place."""
+        t = os.path.normpath(tmpl.replace("/", "\\"))
+        for a, b in self.maps:
+            if t.lower() == a.lower():
+                return b
+            if t.lower().startswith(a.lower() + "\\"):
+                return (b + "\\" if b else "") + t[len(a) + 1:]
+        return None
+
+    def back(self, dest, rel):
+        """The other way round: which file of a mod that goes to dest is this one? None when it can't be one of its files."""
+        for a, b in self.maps:
+            if b and not rel.lower().startswith(b.lower() + "\\"):
+                continue
+            t = a + "\\" + (rel[len(b) + 1:] if b else rel)
+            if t.lower().startswith(dest.lower() + "\\") and (self.rel(t) or "").lower() == rel.lower():
+                return t[len(dest) + 1:]
+        return None
+
+
+def where(paths):
+    """The main launcher's Where when its layout matters; None when {runner} and {larp_mods} alone say where things are."""
+    lid = paths.get("main")
+    if not lid or not paths.get(lid):
+        return None
+    key, known = (lid, paths[lid], paths.get(lid + "_mods")), launchers()
+    hit = _WHERE.get(key)
+    if hit and time.monotonic() - hit[0] < 1:   # (looked at again every second: a tool may have switched all its mods off)
+        return hit[1]
+    w = Where(lid, paths[lid], paths) if lid in known else None
+    if w and len(w.maps) == 2 and not w.kind["park"]:
+        w = None
+    _WHERE[key] = (time.monotonic(), w)
+    return w
+
+
+def main_id(paths=None):
+    """The main launcher: the one chosen, else the one whose program is in the runner folder."""
+    paths = paths if paths is not None else load_tracked()["paths"]
+    known = launchers()
+    if paths.get("main") in known:
+        return paths["main"]
+    run = paths.get("runner") or ""
+    return next((i for i, k in known.items() if run and os.path.exists(os.path.join(run, k["exe"]))), "vodka")
+
+
+def main_name(paths=None):
+    return launchers()[main_id(paths)]["name"]
+
+
+def main_home(paths):
+    """The main launcher's own folder (with its program), or ""."""
+    return paths.get(paths.get("main") or "") or paths.get("runner") or ""
+
+
+def is_vodka(paths=None):
+    """Is the main launcher Vodka, or a build of it? (SixM, car packs with a patches.txt and the source rebuild are only for that.)"""
+    lid = main_id(paths)
+    return "vodka" in (lid, launchers()[lid].get("like"))
+
+
+def launcher_paths(paths, lid, home):
+    """These folders with that launcher as the main one: the engine's functions then work in it."""
+    w = Where(lid, home, paths)
+    return dict(paths, main=lid, runner=w.path(w.kind["vise"]), larp_mods=w.path(w.mods), **{lid: w.home})
+
+
+def works_in(m, lid):
+    """Can this launcher use the mod at all? ("only": [launcher ids] on a mod in tracked.json: made for those.) A launcher added by
+    hand may try them all; car packs with a patches.txt need Vodka's own support for them."""
+    k = launchers().get(lid) or {}
+    mine = {lid, k.get("like")}
+    if (m.get("installer") or {}).get("kind") == "car-pack":
+        return "vodka" in mine
+    return not m.get("only") or bool(mine & set(m["only"])) or bool(k.get("custom"))
+
+
+def _not_here(m, paths):
+    """Why the main launcher can't use this mod."""
+    n = main_name(paths)
+    if (m.get("installer") or {}).get("kind") == "car-pack":
+        return "It's a car pack with a patches.txt: those only work with Vodka as the main launcher."
+    return (m.get("only_note") if n in (m.get("only_note") or "") else "") or "It doesn't work in %s, so it stays out." % n
+
+
+def closed(paths=None):
+    """Why no mod can be changed right now, or ""."""
+    if game_running():
+        return "Close the game first: mods are picked up when it starts."
+    paths = paths if paths is not None else load_tracked()["paths"]
+    w = where(paths)
+    return "All of %s's mods are switched off. Put them back first." % w.kind["name"] if w and w.away else ""
+
+
 def path_defaults():
     """Folders that have a sensible value without any setup."""
     return {"localappdata": os.environ.get("LOCALAPPDATA", ""), "downloads": _known_downloads(),
@@ -879,6 +1116,12 @@ def path_defaults():
 
 
 def expand(path, paths):
+    """A path of a mod's record with its {folder} filled in. {runner} and {larp_mods} are the main launcher's, laid out its way."""
+    if path.startswith(("{runner}", "{larp_mods}")):
+        w = where(paths)
+        r = w.rel(path) if w else None
+        if r is not None:
+            return w.path(r)
     for k, v in dict(path_defaults(), **{k: os.path.expandvars(v) for k, v in paths.items() if isinstance(v, str) and v}).items():
         path = path.replace("{" + k + "}", v)
     return path
@@ -893,7 +1136,27 @@ def unresolved(path):
 def in_folder(paths, key, *parts):
     """A path inside one of the configured folders; "" when that folder isn't set (so it never means the current folder)."""
     base = paths.get(key)
+    if base and key in ("runner", "larp_mods") and where(paths):
+        return expand("\\".join(("{%s}" % key,) + parts), paths)
     return os.path.join(base, *parts) if base else ""
+
+
+def placer(dest, paths):
+    """fn(file) -> its full path, for the files of a mod whose folder is dest. (A launcher may keep some of a folder's own
+    folders elsewhere, so where a file goes is asked with its path, not only for the folder.)"""
+    w = where(paths)
+    if not w:
+        top = expand(dest, paths)
+        return lambda rel: os.path.join(top, rel)
+    seen = {}
+
+    def at(rel):
+        rel = rel.replace("/", "\\")
+        k = "\\".join(rel.split("\\")[:w.depth])   # (the maps only look at the first parts of a path)
+        if k not in seen:
+            seen[k] = expand(dest + "\\" + k, paths)
+        return seen[k] + rel[len(k):]
+    return at
 
 
 def need_folder(key):
@@ -905,9 +1168,9 @@ def need_folder(key):
 # key: (label, what it is, file or folder)
 PATH_FIELDS = {
     "game": ("Game folder", "The folder with the game's files (levels.rpf is in it). Car packs are checked against it.", "dir"),
-    "runner": ("Runner folder", "The folder with vodka.exe (for a launcher build: its target\\release folder). "
-                                "Its mods\\, plugins\\, scripts\\ and profiles\\ folders are where most mods go.", "dir"),
-    "larp_mods": ("Runner mods folder", "The folder the runner loads its own .dll mods from (SixM and the like).", "dir"),
+    "runner": ("Runner folder", "Your main launcher's folder: the one with its program (vodka.exe, tequila.exe, darner.exe and so on; for "
+                                "a Vodka build its target\\release folder). Most mods go in the mods\\, plugins\\ and scripts\\ folders in it.", "dir"),
+    "larp_mods": ("Runner mods folder", "The folder that launcher loads its .dll mods from. Empty: the mods folder in the runner folder.", "dir"),
     "achievements_dir": ("Achievements mod folder", "The achievements mod's folder (has progress.txt). Used by the achievement guard.", "dir"),
     "downloads": ("Downloads folder", "Where your browser saves files. The installer lists mods from here and picks up site downloads.", "dir"),
     "mod_backups": ("Backups folder", "Where installed mods are kept while they're off, and old versions after an update.", "dir"),
@@ -962,14 +1225,16 @@ def check_path(key, value):
     if key == "game":
         return ("ok", "Game files found.") if has("levels.rpf") else ("warn", "levels.rpf isn't in this folder: is it the game folder?")
     if key == "runner":
-        if has("vodka.exe"):
-            ver = file_version(os.path.join(v, "vodka.exe"))
-            return "ok", "vodka.exe found%s." % (" (%s)" % ver if ver else "")
+        exe = next((k["exe"] for k in launchers().values() if has(k["exe"])), None)
+        if exe:
+            ver = file_version(os.path.join(v, exe))
+            return "ok", "%s found%s." % (exe, " (%s)" % ver if ver else "")
         exes = [f for f in os.listdir(v) if f.lower().endswith(".exe")][:3]
-        return "warn", ("vodka.exe isn't here (found %s). Game-running checks and car support look for vodka.exe." % ", ".join(exes)
-                        if exes else "No vodka.exe here. Pick the folder that has it (a launcher build's target\\release).")
-    if key in ("tequila", "darner"):
-        return ("ok", key + ".exe found.") if has(key + ".exe") else ("bad", key + ".exe isn't in this folder.")
+        return "warn", ("No launcher Orion knows is here (found %s). If it's one of these, add it in Settings > Launchers." % ", ".join(exes)
+                        if exes else "No launcher here. Pick the folder with its program (for a Vodka build: target\\release).")
+    if key in launchers():
+        exe = launchers()[key]["exe"]
+        return ("ok", exe + " found.") if has(exe) else ("bad", exe + " isn't in this folder.")
     if key == "achievements_dir":
         return ("ok", "progress.txt found.") if has("progress.txt") else \
             ("warn", "No progress.txt yet: it appears once the game has run with the achievements mod.")
@@ -982,8 +1247,10 @@ def detect_paths():
     """Suggestions for the folders Orion can find on its own: {key: folder} (only ones that differ from what's saved)."""
     found = {}
     paths = load_tracked()["paths"]
-    exe = running_exe("vodka.exe")   # the runner, from a running game
-    if exe:
+    known = launchers()
+    # the runner, from a running game
+    exe = running_exe(known[main_id(paths)]["exe"]) or (None if paths.get("runner") else next(filter(None, (running_exe(k["exe"]) for k in known.values())), None))
+    if exe and _norm(os.path.dirname(exe)) != _norm(main_home(paths) or "."):
         found["runner"] = os.path.dirname(exe)
     run = paths.get("runner") or found.get("runner")
     roots = []
@@ -999,6 +1266,13 @@ def detect_paths():
             if os.path.isfile(os.path.join(c, "vodka.exe")):
                 found["runner"] = run = c
                 break
+    if not run:   # another launcher Orion knows: <folder>\<its id>, there or in a runners folder
+        local = os.environ.get("LOCALAPPDATA") or ""
+        spots = [os.path.join(a, i) for r in roots for a in (r, os.path.join(r, "runners")) for i in known] + \
+            [os.path.join(local, i + s) for i in known for s in ("-n", "") if local]
+        run = next((c for c in spots if any(os.path.isfile(os.path.join(c, k["exe"])) for k in known.values())), None)
+        if run:
+            found["runner"] = run
     if run and not paths.get("runner_source"):
         src = _vodka_source({"runner": run})
         if src:
@@ -1053,7 +1327,9 @@ def paths_view():
     defaults = path_defaults()
     out = []
     for k, (label, about, kind) in PATH_FIELDS.items():
-        saved = paths.get(k) or ""
+        if k == main_id(paths) and paths.get("runner") or k == "runner_source" and not paths.get(k) and paths.get("main") and not is_vodka(paths):
+            continue   # (the main launcher's folder is the runner folder; the source folder is only Vodka's)
+        saved = (main_home(paths) if k == "runner" else paths.get(k)) or ""
         used = saved or defaults.get(k, "")
         state, msg = check_path(k, used)
         if not saved and used:
@@ -1075,10 +1351,26 @@ def set_path(key, value):
         return {"ok": False, "msg": "%s: %s Nothing saved." % (PATH_FIELDS[key][0], msg)}
     with FILE_LOCK:
         data = load_tracked()
+        p = data["paths"]
+        lid = next((i for i, k in launchers().items() if key == "runner" and v and os.path.isfile(os.path.join(v, k["exe"]))), None)
+        if lid and lid != main_id(p) and p.get("runner") and any(m.get("toggle") for m in data["mods"]):
+            return {"ok": False, "msg": "That's %s's folder, and %s is the main launcher now, with your mods in it. To change that: "
+                                        "Settings > Launchers, Make it the main launcher. Nothing saved." % (launchers()[lid]["name"], main_name(p))}
         if v:
-            data["paths"][key] = v
+            p[key] = v
         else:
-            data["paths"].pop(key, None)
+            p.pop(key, None)
+        lid = lid or (main_id(p) if p.get("main") else None)
+        if key == "larp_mods" and lid:   # that launcher's own setting, remembered for when another one is the main one
+            p.pop(lid + "_mods", None)
+            if v:
+                p[lid + "_mods"] = v
+        if key in ("runner", "larp_mods") and lid:   # every folder of the main launcher follows from its home and its layout
+            home = v if key == "runner" and v else main_home(p)
+            if key == "runner" and p.get("larp_mods") and not p.get("main") and _norm(p["larp_mods"]) != _norm(os.path.join(home, "mods")):
+                p[lid + "_mods"] = p["larp_mods"]
+            if home and os.path.isdir(home):
+                p.update(launcher_paths(p, lid, home))
         save_json(TRACKED, data)
     _VODKA_CARS.clear()
     return {"ok": True, "state": state, "msg": "%s saved. %s" % (PATH_FIELDS[key][0], msg)}
@@ -1155,7 +1447,7 @@ def installed_version(spec, paths):
         if not v:
             return None, "not installed", ""
         state = "on" if os.path.exists(loader) else "off" if os.path.exists(loader + ".off") else "loader missing"
-        note = "" if vise_profile_patched(paths) else "car-hook fix missing: Settings > VISE car hook"
+        note = "" if not is_vodka(paths) or vise_profile_patched(paths) else "car-hook fix missing: Settings > VISE car hook"
         return v, "%s (%s)" % (v, state), note
     if kind == "sixm":  # the build is found by the DLL's hash: SixM no longer writes it in its log
         return _sixm_version(spec, paths)
@@ -1291,6 +1583,20 @@ def _newer(latest_v, inst_v, m, paths):
     return c > 0 if c is not None else nums(latest_v) > nums(inst_v)
 
 
+NOT_HERE = "not installed"
+
+
+def compared(latest_v, inst_v, m, paths):
+    """What to say about an installed version next to the newest release: (status, class)."""
+    if not inst_v:
+        return "installed version unknown", "bad"
+    if not latest_v:
+        return "no release to compare with", "watch"
+    if _newer(latest_v, inst_v, m, paths):
+        return "update available", "up"
+    return "up to date", "ok"
+
+
 def _row(m, paths, remote):
     """One mod's row: what's on this PC (read now) and its newest release (from the last check)."""
     spec = m.get("installed", {})
@@ -1327,14 +1633,10 @@ def _row(m, paths, remote):
             status, cls = "newer than the %s you had" % inst_v, "up"
         else:
             status, cls = "watching", "watch"
-    elif not inst_v:
-        status, cls = "installed version unknown", "bad"
-    elif (m.get("installer") or {}).get("kind") == "car-pack" and state == "on" and not vodka_has_cars(paths):
-        status, cls = "Vodka lost car support: press Restore car support", "bad"
-    elif latest_v and _newer(latest_v, inst_v, m, paths):
-        status, cls = "update available", "up"
+    elif not inst_v and inst_label in ("not installed", "not found", "nothing installed"):
+        status, cls = NOT_HERE, "watch"
     else:
-        status, cls = "up to date", "ok"
+        status, cls = compared(latest_v, inst_v, m, paths)
     # where it lives on this PC, and when that last changed
     t = m.get("toggle", {})
     cands = [expand(spec[k], paths) for k in ("bundle", "mods_json") if spec.get(k)]
@@ -1342,7 +1644,7 @@ def _row(m, paths, remote):
     cands += [c + OFF for c in cands if c.lower().endswith((".dll", ".asi"))]
     if t.get("store"):
         man = load_json(_manifest_path(m["name"]), None)
-        cands += [os.path.join(expand(t["dest"], paths), f) for f in (man or {}).get("files", [])[:1]]
+        cands += [placer(t["dest"], paths)(f) for f in (man or {}).get("files", [])[:1]]
         cands.append(expand(t["store"], paths))
     if spec.get("path"):
         cands.append(expand(spec["path"], paths))
@@ -1362,10 +1664,10 @@ def _row(m, paths, remote):
             if m.get("loader") and any("Vice City Studio's build" in w for w in warn):
                 status, cls = "VCS's loader is in: no loose files", "bad"
     srcs = r.get("sources") or []
-    return {"name": m["name"], "page": repo_page(m.get("source") or {}), "installed": inst_label,
+    row = {"name": m["name"], "only": False, "page": repo_page(m.get("source") or {}), "installed": inst_label,
             "latest": latest_v, "title": r.get("title", ""), "url": r.get("url", ""), "date": r.get("date"),
-            "notes": r.get("notes", ""), "status": status, "cls": cls,
-            "note": "; ".join(x for x in (note, err, t.get("note", "") if state else "") if x),
+            "notes": r.get("notes", ""), "status": status, "cls": cls, "kept": r.get("kept", ""),
+            "note": "; ".join(x for x in (note, err, r.get("kept"), t.get("note", "") if state else "") if x),
             "how": m.get("how_to_update", ""), "watch_only": watch, "state": state, "group": group,
             "can_toggle": bool(t) and state in ("on", "off"), "changed": _mtime_iso(main) if main else None,
             "can_install": bool(mod_sources(m)) and not m.get("manual_install") and ((bool(t.get("store")) and state in ("on", "off")) or watch),
@@ -1376,6 +1678,17 @@ def _row(m, paths, remote):
             "car_pack": bool(car_kind), "car_kind": car_kind,
             "loader": bool(m.get("loader")), "can_revert": bool(m.get("loader")) and bool(_loader_backups(paths)),
             "folder": (main if os.path.isdir(main) else os.path.dirname(main)) if main else None}
+    if state != "on" and not m.get("app") and not works_in(m, main_id(paths)):   # made for another launcher: no switch and no Download here
+        row["own"] = {k: row[k] for k in ("status", "cls", "note", "can_install")}   # (what a launcher it's for shows)
+        row.update(only=True, status="not for %s" % main_name(paths), cls="watch", note=_not_here(m, paths), group="other",
+                   can_toggle=False, can_install=False)
+    return row
+
+
+def _app_gone(m, paths):
+    """The entry of a launcher that isn't on this PC any more (Vodka's own, once its source folder is gone)."""
+    p = (m.get("installed") or {}).get("path") or ""
+    return bool(m.get("app")) and p.startswith("{runner_source}") and not is_vodka(paths) and not os.path.exists(expand(p, paths))
 
 
 def manager_view():
@@ -1396,7 +1709,7 @@ def manager_view():
                 data = load_tracked()
     except Exception:
         pass
-    rows = [_row(m, paths, remote.get(m["name"])) for m in data["mods"]]
+    rows = [_row(m, paths, remote.get(m["name"])) for m in data["mods"] if not _app_gone(m, paths)]
     try:
         cars = cars_view(data, rows)
         vrows, vcars = _vcs_rows(data, rows)
@@ -1646,9 +1959,14 @@ def refresh_one(name):
 def check_updates(progress=None):
     data = load_tracked()
     rows = []
+    last = {x["name"]: x for x in (load_json(UPDATES_CACHE, None) or {}).get("rows", [])}
     for m in data["mods"]:
         _p(progress, "Checking %s..." % m["name"])
-        rows.append({"name": m["name"], "remote": _remote(m)})
+        r, key = _remote(m), [site_key(s) for s in mod_sources(m)]
+        old = last.get(m["name"]) or {}
+        if r.get("err") and old.get("key") == key and old.get("remote") and not old["remote"].get("err"):
+            r = dict(old["remote"], err="", kept=r["err"] + "; this is the release from an earlier check")
+        rows.append({"name": m["name"], "key": key, "remote": r})
     save_json(UPDATES_CACHE, {"checked": now_iso(), "rows": rows})
     return manager_view()
 
@@ -1691,6 +2009,19 @@ def _prune(top, rels):
             pass
 
 
+def _prune_at(files, paths, dest):
+    """Remove the folders these files left empty, but none a launcher starts its mods from."""
+    stay = {_norm(p) for p in [expand(dest, paths), main_home(paths), in_folder(paths, "larp_mods"), in_folder(paths, "runner")]
+            + [in_folder(paths, "runner", x) for x in RUNNER_DIRS] if p}
+    for d in sorted({os.path.dirname(f) for f in files}, key=len, reverse=True):
+        try:
+            while d and _norm(d) not in stay and os.path.isdir(d) and not os.listdir(d):
+                os.rmdir(d)
+                d = os.path.dirname(d)
+        except OSError:
+            pass
+
+
 def mod_state(m, paths):
     """'on', 'off', 'mixed', 'missing', or None when the mod has no on/off switch."""
     t = m.get("toggle")
@@ -1713,7 +2044,8 @@ def mod_state(m, paths):
     man = load_json(_manifest_path(m["name"]), None)
     stored = os.path.isdir(store) and bool(_store_files(store))
     if man:
-        here = all(os.path.exists(os.path.join(dest, r)) for r in man["files"])
+        at = placer(t["dest"], paths)
+        here = all(os.path.exists(at(r)) for r in man["files"])
         return "on" if here and not stored else "mixed"
     return "off" if stored else "missing"
 
@@ -1729,10 +2061,10 @@ SIGN_MODS = ("Real Miami Signage", "Welcome to Miami")
 
 def mod_set(name, on):
     """Turn one mod on or off. Nothing is deleted: files are renamed or moved, and moved back on failure."""
-    if game_running():
-        return {"ok": False, "msg": "Close the game first: mods are picked up when it starts."}
     data = load_tracked()
     paths = data["paths"]
+    if closed(paths):
+        return {"ok": False, "msg": closed(paths)}
     m = next((x for x in data["mods"] if x["name"] == name), None)
     if not m or not m.get("toggle"):
         return {"ok": False, "msg": "%s can't be switched on or off here." % name}
@@ -1746,6 +2078,8 @@ def mod_set(name, on):
         return {"ok": True, "msg": "%s is already %s." % (name, want)}
     if state not in ("on", "off"):
         return {"ok": False, "msg": "Nothing changed: %s's files look %s (some on, some off, or gone). Put them all back as .dll/.asi or all as .off by hand, then try again." % (name, state)}
+    if on and not works_in(m, main_id(paths)):
+        return {"ok": False, "msg": "Nothing changed: %s isn't for %s. %s" % (name, main_name(paths), _not_here(m, paths))}
     fp0 = read_patch_fingerprint(paths)[0]
     combo_on = bool((load_json(COMBO_STATE, None) or {}).get("active"))
     toggled = {os.path.basename(expand(x, paths)).lower() for x in m["toggle"].get("files", [])}
@@ -1770,7 +2104,7 @@ def mod_set(name, on):
                 os.replace(a, b)
                 done.append((a, b))
         else:
-            store, dest = expand(t["store"], paths), expand(t["dest"], paths)
+            store, dest, at = expand(t["store"], paths), expand(t["dest"], paths), placer(t["dest"], paths)
             mp = _manifest_path(name)
             if t.get("whole"):  # move everything (same drive: renames, even for a 76 GB levels.rpf)
                 a_dir, b_dir = (store, dest) if on else (dest, store)
@@ -1790,11 +2124,11 @@ def mod_set(name, on):
                 _prune(a_dir, rels)
             elif on:
                 rels = _store_files(store)
-                clash = [r for r in rels if os.path.exists(os.path.join(dest, r))]
+                clash = [r for r in rels if os.path.exists(at(r))]
                 if clash:
                     return {"ok": False, "msg": "Nothing changed: turning it on would replace %d file(s) already there, like %s." % (len(clash), clash[0])}
                 for r in rels:
-                    a, b = os.path.join(store, r), os.path.join(dest, r)
+                    a, b = os.path.join(store, r), at(r)
                     os.makedirs(os.path.dirname(b), exist_ok=True)
                     shutil.move(a, b)
                     done.append((a, b))
@@ -1806,12 +2140,12 @@ def mod_set(name, on):
                 if clash:
                     return {"ok": False, "msg": "Nothing changed: the backup folder already has %s." % clash[0]}
                 for r in rels:
-                    a, b = os.path.join(dest, r), os.path.join(store, r)
+                    a, b = at(r), os.path.join(store, r)
                     os.makedirs(os.path.dirname(b), exist_ok=True)
                     shutil.move(a, b)
                     done.append((a, b))
                 os.remove(mp)
-                _prune(dest, rels)
+                _prune_at([a for a, _ in done], paths, t["dest"])
     except Exception as e:
         for a, b in reversed(done):  # put back what already moved
             try:
@@ -1819,8 +2153,9 @@ def mod_set(name, on):
             except Exception:
                 pass
         if "store" in t:  # folders the moved files had to make
-            for top in (expand(t["store"], paths), expand(t["dest"], paths)):
-                _prune(top, [os.path.relpath(x, top) for pair in done for x in pair if _norm(x).startswith(_norm(top) + os.sep)])
+            top = expand(t["store"], paths)
+            _prune(top, [os.path.relpath(x, top) for pair in done for x in pair if _norm(x).startswith(_norm(top) + os.sep)])
+            _prune_at([x for pair in done for x in pair if not _norm(x).startswith(_norm(top) + os.sep)], paths, t["dest"])
         return {"ok": False, "msg": "Nothing changed (%s)." % short_err(e)}
     _history("%s %s (%d file%s)" % (name, want, len(done), "" if len(done) == 1 else "s"))
     extra = ""
@@ -1898,10 +2233,11 @@ def _switchable(data=None):
     """{mod name: True/False} for every mod that can be switched and is cleanly on or off right now."""
     data = data or load_tracked()
     out = {}
+    lid = main_id(data["paths"])
     for m in data["mods"]:
         if m.get("toggle"):
             s = mod_state(m, data["paths"])
-            if s in ("on", "off"):
+            if s == "on" or s == "off" and works_in(m, lid):
                 out[m["name"]] = s == "on"
     return out
 
@@ -1998,8 +2334,8 @@ def preset_apply(name, on=None):
     if failed:
         msg += " Not switched: " + "; ".join("%s (%s)" % (n, m) for n, m in failed[:4])
     if skipped:
-        msg += " %d mod%s in the preset %s no longer on your list (or half on/off) and %s left alone." % (
-            skipped, "" if skipped == 1 else "s", "is" if skipped == 1 else "are", "was" if skipped == 1 else "were")
+        msg += " %d mod%s in the preset %s no longer on your list (or half on/off, or not for %s) and %s left alone." % (
+            skipped, "" if skipped == 1 else "s", "is" if skipped == 1 else "are", on.name if on else main_name(), "was" if skipped == 1 else "were")
     return {"ok": not failed, "msg": msg, "switched": [n for n, _ in done], "failed": [n for n, _ in failed]}
 
 
@@ -2166,7 +2502,7 @@ KINDS = {  # kind: (what it is, where it goes, note)
     "vise-script": ("VISE script (.luau)", "{runner}\\scripts", "Needs VISE on."),
     "vise-plugin": ("VISE plugin (.asi)", "{runner}\\plugins", "Needs VISE on."),
     "vicehook": ("ViceHook plugin (.asi)", "{runner}\\mods", ""),
-    "vodka-dll": ("Vodka mod (.dll)", "{larp_mods}", ""),
+    "vodka-dll": ("Launcher mod (.dll)", "{larp_mods}", ""),
     "runner": ("Files for the runner's mods / plugins / scripts folders", "{runner}", ""),
     "car-pack": ("Car pack (patches.txt: replaces a car's files as the game reads them)", "{runner}\\cars",
                  "Needs Vodka's car-pack support (an Orion patch to Vodka: a Vodka update removes it, and Orion says so)."),
@@ -2282,6 +2618,7 @@ def _dedup_name(fname):
 def _name_version(src_name):
     stem = os.path.splitext(_dedup_name(os.path.basename(src_name)))[0]
     stem = re.sub(r"(?i)[-_ ]6mods$", "", stem)   # gta6-mods.fr's own ending: Subwoofer-1-6-4-6Mods.zip
+    stem = re.sub(r"_\d{10}_\d{4,7}$", "", stem)   # libertycity.net's own ending: my-mod-1-2-3_1798591673_514152.zip
     stem = re.sub(r"(?i)[-_ .](windows|win64|win32|win|x64|x86_64|amd64|release)(?=$|[-_ .])", "", stem)
     m = re.match(r"^(.*?)[-_ .]+v?(\d+(?:\.\d+)+(?:[-+.]?[A-Za-z0-9]+)*)$", stem) or \
         re.match(r"^(.*?)[-_ .]+v(\d+(?:[-_]\d+){1,3})$", stem, re.I) or \
@@ -2385,8 +2722,8 @@ def _ini_keys_for(m, root, files, prefix, paths):
             continue
         rel = prefix + f
         cur = None
-        for top in (expand(t.get("dest", ""), paths), expand(t.get("store", ""), paths)):
-            cur = cur if cur is not None else _read_text(os.path.join(top, *rel.split("/")))
+        for p in (placer(t.get("dest", ""), paths)(rel), os.path.join(expand(t.get("store", ""), paths), *rel.split("/"))):
+            cur = cur if cur is not None else _read_text(p)
         ch = _ini_changes(m, rel, cur, _read_text(os.path.join(root, *f.split("/"))))
         if ch:
             case = {k.lower(): k for _, k in _ini_read(cur, True)}
@@ -2622,6 +2959,9 @@ def _car_pack_check(pack_dir, files, paths, skip=None):
 def _plan_car_pack(src, out, root, files, man, source, data):
     """A VIda car pack: its folder (patches.txt + the files it names) goes to the runner's cars\\<pack>."""
     paths = data["paths"]
+    if not is_vodka(paths):
+        return {"ok": False, "msg": "This car pack (patches.txt) only works in Vodka, and your main launcher is %s. Look for a full-detail "
+                                    "version of the car (carstream.json) instead." % main_name(paths)}
     sub = man.rsplit("/", 1)[0] if "/" in man else ""
     pack_root = os.path.join(root, *sub.split("/")) if sub else root
     pack = (sub.rsplit("/", 1)[-1] if sub else "") or _name_version(src)[0].replace(" ", "-")
@@ -3860,11 +4200,11 @@ def vcs_check(paths):
     beside = in_folder(paths, "runner", "mods")
     if beside and _norm(beside) != _norm(in_folder(paths, "larp_mods") or beside + "x"):
         if os.path.isfile(os.path.join(beside, "vicerpf", "mods.json")) or os.path.isdir(os.path.join(beside, "rpf")):
-            out.append("Vice City Studio installed mods beside vodka.exe (%s), but the loader is loaded from %s, so the game never "
+            out.append("Vice City Studio installed mods beside your launcher (%s), but the loader is loaded from %s, so the game never "
                        "gets them. In VCS's Settings pick Custom and the folder %s, then install them again." % (
                            beside, in_folder(paths, "larp_mods"), in_folder(paths, "larp_mods")))
         if os.path.isfile(os.path.join(beside, LOADER_DLL)):
-            out.append("There's a second vicerpf_mods.dll beside vodka.exe; Vodka loads the one in %s and skips it." % in_folder(paths, "larp_mods"))
+            out.append("There's a second vicerpf_mods.dll beside your launcher; it loads the one in %s and skips that." % in_folder(paths, "larp_mods"))
     if vcs_active(paths) and any(v["levels"] for v in vcs_mods(paths)):
         packs = [m["name"] for m in load_tracked()["mods"] if _car_kind(m) == "car-pack" and mod_state(m, paths) == "on"]
         if packs:
@@ -3946,11 +4286,11 @@ def _dgtex_check(root, files, data):
             return "%s isn't a texture file VISE can read (.dgtex)." % f, []
         targets.setdefault(t, f)
     # the same texture changed by a .dgtex already there (this mod's own files, on an update, don't count)
-    tex_dir = os.path.join(runner, "mods", "textures")
+    tex_dir = in_folder(paths, "runner", "mods", "textures")
     for dirpath, _, names in os.walk(tex_dir) if runner and os.path.isdir(tex_dir) else []:
         for n in names:
             p = os.path.join(dirpath, n)
-            rel = os.path.relpath(p, runner).replace(os.sep, "/").lower()
+            rel = "mods/textures/" + os.path.relpath(p, tex_dir).replace(os.sep, "/").lower()
             if not n.lower().endswith((".dgtex", ".dgtex" + OFF)) or rel.replace(OFF, "") in mine:
                 continue
             try:
@@ -4023,6 +4363,12 @@ def _s21car_check(root, files, main, data):
             "An add-on car: sell it in game and save before switching it off, or that save loads to a black screen.", notes)
 
 
+def _vise_package(root):
+    """The mods.json VISE's own packages carry at their top (name, version and files of the mod), or {}."""
+    d = load_json(os.path.join(root, "mods.json"), None)
+    return d if isinstance(d, dict) and str(d.get("schema", "")).startswith("vise.mod_package") else {}
+
+
 def _plan(src, out, source, data):
     """Work out what an unpacked mod is and where its files go. Returns the plan, or ok False with why not."""
     paths = data["paths"]
@@ -4092,6 +4438,14 @@ def _plan(src, out, source, data):
     if again:
         files, top_files = [f for f in files if f not in again], [f for f in top_files if f not in again]
         top_dirs = {f.split("/")[0].lower() for f in files if "/" in f}
+    card = _vise_package(root)
+    if card:   # it only describes the package
+        files, top_files = [f for f in files if f != "mods.json"], [f for f in top_files if f != "mods.json"]
+        skipped.append("mods.json")
+        papers = {d for d in top_dirs - set(RUNNER_DIRS)
+                  if all(re.search(r"(?i)\.(txt|md|pdf|html?)$", f) for f in files if f.lower().startswith(d + "/"))}
+        skipped += [f for f in files if f.split("/")[0].lower() in papers and "/" in f]   # its licenses\ or docs\ folder
+        files, top_dirs = [f for f in files if f not in skipped], top_dirs - papers
     of = lambda ext: sorted(f for f in top_files if f.lower().endswith(ext))
     luau, asi, dll = of(".luau"), of(".asi"), of(".dll")
     if top_dirs and top_dirs <= set(RUNNER_DIRS) and not top_files:
@@ -4122,6 +4476,7 @@ def _plan(src, out, source, data):
         if s21:
             label, kind_note, extra = s21
     name, version = _name_version(src)
+    name, version = str(card.get("name") or name)[:60], str(card.get("version") or version or "")[:30] or None
     if not version:
         p = os.path.join(root, main)
         version = file_version(p) if p.lower().endswith((".dll", ".asi")) else None
@@ -4133,7 +4488,7 @@ def _plan(src, out, source, data):
         version = dt.datetime.fromtimestamp(os.path.getmtime(src)).strftime("%Y-%m-%d")
     source = source or _finder_source(name)
     # is it a mod that's already on the list?
-    main_dest = _norm(os.path.join(dest, main))
+    main_dest = _norm(placer(dest_key, paths)(main))
     target = None
     for m in data["mods"]:
         spec = m.get("installed", {})
@@ -4151,7 +4506,13 @@ def _plan(src, out, source, data):
             name, source = target["name"], target.get("source") or source
         elif t.get("store"):
             tdest = expand(t["dest"], paths)
-            if _norm(tdest) != _norm(dest):
+            inside = dest_key.lower().startswith(t["dest"].lower() + "\\")   # (by name first: a launcher may keep the inner folder elsewhere)
+            if inside:
+                prefix = dest_key[len(t["dest"]) + 1:].replace("\\", "/") + "/"
+                dest, dest_key = tdest, t["dest"]
+            elif _norm(tdest) == _norm(dest):   # the same folder by another name ({larp_mods} and {runner}\mods are one in Tequila)
+                dest_key = t["dest"]
+            else:
                 if not _norm(dest).startswith(_norm(tdest) + os.sep):
                     return {"ok": False, "msg": "%s is already installed in a different folder (%s), so this needs a hand update." % (target["name"], tdest)}
                 # the old copy came packed in a folder (mods\ ...) and this one has its files loose: same place, one level down
@@ -4176,8 +4537,9 @@ def _plan(src, out, source, data):
         t = target["toggle"]
         man = load_json(_manifest_path(target["name"]), None)
         own = {_norm(r) for r in (man["files"] if man else _store_files(expand(t["store"], paths)))}
+    at = placer(dest_key, paths)
     clash = [prefix + f for f in files if _norm((prefix + f).replace("/", os.sep)) not in own
-             and (os.path.exists(os.path.join(dest, prefix + f)) or os.path.exists(os.path.join(dest, prefix + f) + OFF))]
+             and (os.path.exists(at(prefix + f)) or os.path.exists(at(prefix + f) + OFF))]
     if clash:
         return {"ok": False, "msg": "It would replace %d file%s already in %s, like %s. Nothing was changed: install it by hand if that's what you want." % (
             len(clash), "" if len(clash) == 1 else "s", dest, clash[0])}
@@ -4234,9 +4596,9 @@ def _same_as_installed(data):
         t = m.get("toggle") or {}
         if t.get("store"):
             man, store = load_json(_manifest_path(m["name"]), None), expand(t["store"], data["paths"])
-            top = expand(t.get("dest", ""), data["paths"]) if man else store
+            at = placer(t.get("dest", ""), data["paths"]) if man else (lambda r, store=store: os.path.join(store, r))
             for r in (man["files"] if man else _store_files(store)):
-                have.setdefault(_in_bin(r), []).append(os.path.join(top, r))
+                have.setdefault(_in_bin(r), []).append(at(r))
 
     def same(rel, p):
         for q in have.get(_in_bin(rel), []):
@@ -4291,8 +4653,8 @@ def _copy_in(root, files, store, prefix=""):
 
 def install_apply(sid, name=None, force=False):
     """Install (or update) the mod staged by install_inspect. A mod the safety check called dangerous needs force."""
-    if game_running():
-        return {"ok": False, "msg": "Close the game first: mods are picked up when it starts."}
+    if closed():
+        return {"ok": False, "msg": closed()}
     work = os.path.join(INSTALLS, os.path.basename(sid or ""))
     plan = load_json(os.path.join(work, "plan.json"), None)
     if not plan:
@@ -4517,8 +4879,8 @@ def _apply_update(data, plan, root, ts, main_key, installer):
 
 def mod_uninstall(name):
     """Turn a store mod off and take it off the list. Its files stay in mod-backups."""
-    if game_running():
-        return {"ok": False, "msg": "Close the game first."}
+    if closed():
+        return {"ok": False, "msg": closed()}
     with FILE_LOCK:
         data = load_tracked()
         m = next((x for x in data["mods"] if x["name"] == name), None)
@@ -6077,7 +6439,7 @@ def vodka_cars_status():
     paths = load_tracked()["paths"]
     packs = [m["name"] for m in load_tracked()["mods"] if (m.get("installer") or {}).get("kind") == "car-pack"
              and mod_state(m, paths) == "on"]
-    return {"on": vodka_has_cars(paths), "packs": packs, "source": _vodka_source(paths),
+    return {"on": vodka_has_cars(paths), "vodka": is_vodka(paths), "packs": packs, "source": _vodka_source(paths) if is_vodka(paths) else None,
             "log": VODKA_CARS_LOG if os.path.exists(VODKA_CARS_LOG) else None}
 
 
@@ -6115,6 +6477,8 @@ def vodka_cars_restore(progress=None, force=False, swap=True):
         return {"ok": False, "msg": "Close the game first: Vodka can't be swapped while it runs."}
     if not paths.get("runner"):
         return {"ok": False, "msg": need_folder("runner")}
+    if not is_vodka(paths):
+        return {"ok": False, "msg": "This is only for Vodka, and your main launcher is %s. Nothing changed." % main_name(paths)}
     if vodka_has_cars(paths) and not force:
         return {"ok": True, "msg": "Car support is already on: nothing to do."}
     src = _vodka_source(paths)
@@ -6397,9 +6761,13 @@ COMBO_NAME = "Combined car patches"
 COMBO_STATE = os.path.join(STATE, "combined-car-patches.json")
 
 
-def _vodka_home(paths):
-    mods = in_folder(paths, "larp_mods")
-    return os.path.dirname(mods) if mods else ""
+def _cache_home(paths):
+    """The folder with the main launcher's cache\\dstorage, or "" for one that keeps no such cache."""
+    if is_vodka(paths):
+        mods = in_folder(paths, "larp_mods")
+        return os.path.dirname(mods) if mods else ""
+    keeps, home = launchers()[main_id(paths)]["cache"], main_home(paths)
+    return home if keeps or keeps is None and os.path.isdir(os.path.join(home, "cache", "dstorage")) else ""
 
 
 def read_patch_fingerprint(paths):
@@ -6436,7 +6804,7 @@ def _dstorage_log(msg):
 
 def dstorage_status(paths=None):
     paths = paths if paths is not None else load_tracked()["paths"]
-    home = _vodka_home(paths)
+    home = _cache_home(paths)
     rec = load_json(os.path.join(home, "cache", "dstorage-profile.json"), None) if home else None
     fp, items = read_patch_fingerprint(paths)
     prev = sorted(n for n in os.listdir(os.path.join(home, "cache")) if n.startswith("dstorage.prev-")) \
@@ -6446,10 +6814,10 @@ def dstorage_status(paths=None):
 
 
 def dstorage_sync(paths=None, why=""):
-    """After read-patch mods changed: move Vodka's dstorage cache aside (one older copy kept, the one before it removed)
+    """After read-patch mods changed: move the launcher's dstorage cache aside (one older copy kept, the one before it removed)
     so the game decodes afresh. Returns a sentence for the user, or "" when nothing had to change. Game must be closed."""
     paths = paths if paths is not None else load_tracked()["paths"]
-    home = _vodka_home(paths)
+    home = _cache_home(paths)
     if not home or not os.path.isdir(home):
         return ""
     cache_dir = os.path.join(home, "cache")
@@ -6462,7 +6830,7 @@ def dstorage_sync(paths=None, why=""):
         return ""
     if game_running():
         _dstorage_log("NOT rotated (game running) fp %s -> %s%s" % ((rec or {}).get("fingerprint"), fp, " (%s)" % why if why else ""))
-        return " Vodka's cache still has reads from the old patch set: close the game, then run 'py gta6tools.py dstorage sync' to clear it."
+        return " %s's cache" % main_name(paths) + " still has reads from the old patch set: close the game, then run 'py gta6tools.py dstorage sync' to clear it."
     if not rec:  # first sight: Orion doesn't know what the cache was built under, so it starts fresh once
         old = "unknown"
     else:
@@ -6478,9 +6846,9 @@ def dstorage_sync(paths=None, why=""):
     os.makedirs(cache_dir, exist_ok=True)   # (a runner that never made a cache yet)
     save_json(rec_path, {"fingerprint": fp, "when": now_iso(), "why": why, "inputs": items})
     _dstorage_log("rotated: cache built under %s -> %s for %s%s" % (old, moved or "(no cache to move)", fp, " (%s)" % why if why else ""))
-    _history("Vodka dstorage cache %s (read-patch mods changed%s)" % ("moved to " + moved if moved else "marked fresh", ": " + why if why else ""))
-    return (" Vodka's file cache was moved aside (%s) because the read-patch mods changed, so the first load builds it"
-            " again and takes longer." % moved) if moved else ""
+    _history("%s dstorage cache %s (read-patch mods changed%s)" % (main_name(paths), "moved to " + moved if moved else "marked fresh", ": " + why if why else ""))
+    return (" %s's file cache was moved aside (%s) because the read-patch mods changed, so the first load builds it"
+            " again and takes longer." % (main_name(paths), moved)) if moved else ""
 
 
 # -- install guard: loaders that would switch the car packs off --------------------------------------------------
@@ -6556,8 +6924,8 @@ def loader_guard(root, files, data, target=None, dest=None):
                              "Orion's %s set runs both mods' patches through one engine instead." % (n, " and ".join(others), COMBO_NAME.lower()))
             if os.path.isfile(COMBO_STATE) and (load_json(COMBO_STATE, {}) or {}).get("active") and n.lower() != "carswap.dll":
                 holds.append("The %s set is on, and it needs carswap.dll to be the only read-patch engine." % COMBO_NAME.lower())
-            notes.append("%s changes game bytes as they are read: Orion moves Vodka's file cache aside after installing it, "
-                         "so the first load is slower." % n)
+            notes.append("%s changes game bytes as they are read: Orion moves %s's file cache aside after installing it, "
+                         "so the first load is slower." % (n, main_name(paths)))
     return notes, (" ".join(holds) or None)
 
 
@@ -6756,8 +7124,24 @@ def cmd_dstorage(args):
         print(json.dumps(dstorage_status(), indent=1))
 
 
+def cmd_launchers(args):
+    import launchers as L
+    sub = args[0] if args else ""
+    r = L.make_main(args[1]) if sub == "main" and len(args) > 1 else L.undo_main() if sub == "undo" else \
+        L.add(args[1], " ".join(args[2:])) if sub == "add" and len(args) > 1 else \
+        L.place(args[1], args[2], " ".join(args[3:])) if sub == "set" and len(args) > 2 else \
+        L.remove(args[1]) if sub == "remove" and len(args) > 1 else None
+    if r:
+        print(r["msg"])
+        sys.exit(0 if r["ok"] else 1)
+    for x in L.launchers_view()["launchers"]:
+        print("%-5s %-16s %-18s %-9s %s" % ("MAIN" if x["main"] else "", x["id"], x["name"], x["version"], x["folder"] or "not found"))
+        if x["folder"]:
+            print("%-22s .dll mods %s | .asi mods %s | plugins and scripts %s" % ("", x["places"]["mods"], x["places"]["asi"], x["places"]["vise"]))
+
+
 def main():
-    cmds = {"paths": cmd_paths, "updates": cmd_updates, "newmods": cmd_newmods, "runners": cmd_runners, "achievements": cmd_achievements,
+    cmds = {"paths": cmd_paths, "launchers": cmd_launchers, "updates": cmd_updates, "newmods": cmd_newmods, "runners": cmd_runners, "achievements": cmd_achievements,
             "badges": cmd_badges, "cars-check": cmd_cars_check, "zft-check": cmd_zft_check,
             "watch": lambda a: print(watch_add(a[0] if a else "", a[1] if len(a) > 1 else "")["msg"]),
             "unwatch": lambda a: print(watch_remove(" ".join(a))["msg"]),

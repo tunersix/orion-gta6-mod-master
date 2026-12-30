@@ -38,6 +38,9 @@ when they update, installs new ones after a safety check, and switches them on a
 - **Several launchers**: with Tequila or Darner next to your main runner, a switch at the top of My mods shows each one's
   own mods, on/off switches and presets. Copy a mod from the main runner with one click; the main one is never changed by
   the others' switches.
+- **Your choice of main launcher** (Settings > Launchers): new mods and updates go into the main one. Changing it keeps
+  every mod on or off as it is in each launcher and leaves the old one's folder alone, and it can be taken back. A
+  launcher Orion doesn't know can be added there: pick its program and say where it keeps its mods.
 - **Runner news**: newest releases of the runners/forks people actually use (PortWatch's community list).
 - **Achievement guard** (for the SumoNoir Achievements mod): when an online session reports every achievement
   at once, Orion puts your real progress back when the game closes. Backups of every change are kept.
@@ -106,6 +109,7 @@ py -3 gta6tools.py cars-check      & rem check car models for the known crash ca
 py -3 gta6tools.py badges          & rem the car packs' badge textures (badges rebuild)
 py -3 gta6tools.py combo           & rem Real Car Logos + s21 cars together, see combined-patches
 py -3 car_mods_switch.py off       & rem every car mod off, "on" puts them back
+py -3 gta6tools.py launchers       & rem your launchers ("launchers main tequila" makes another one the main one)
 py -3 gta6tools.py dstorage        & rem does Vodka's file cache match the patch mods that are on
 ```
 
@@ -127,7 +131,8 @@ A mod in `tracked.json` has one `source` and, if it's on other sites too, a list
 
 Folder settings (`paths`): `game`, `runner` (the folder with `vodka.exe`), `larp_mods` (the runner's own `.dll`
 mod folder), `achievements_dir`, `downloads`, `mod_backups`, `tequila` and `darner` (optional, other launchers), `runner_source` (optional, for car support),
-`americas_exe` (optional). Environment variables like `%LOCALAPPDATA%` work in them.
+`americas_exe` (optional), `main` (the main launcher's id: `runner` and `larp_mods` are then its folders). Launchers you
+added are in `launchers` (`{"<id>": {"name", "exe", "mods", "asi", "vise", "loader"}}`). Environment variables like `%LOCALAPPDATA%` work in them.
 
 Optional keys (Settings > Keys, or environment variables of the same name):
 

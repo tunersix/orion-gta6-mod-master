@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0 (2026-12-30)
+
+- Choose the main launcher in Settings > Launchers (or `gta6tools.py launchers main <id>`): new mods and updates go into
+  it. Every mod stays on or off as it is in each launcher, the old launcher's folder isn't changed and may be deleted
+  afterwards, and a change that stops halfway is taken back at the next start.
+- Add a launcher Orion doesn't know, with its own folders for .dll mods, .asi mods and VISE.
+- Mods made for one launcher only are kept, and shown as not for the main one.
+- A mod that is only in the launcher being shown is compared with its newest release, instead of "installed version unknown".
+- A failed update check keeps the last known release. At GitHub's hourly limit, the project's releases/latest page tells
+  whether the kept release list is still current.
+- Packages with VISE's own `mods.json` install, with the name and version from that file; licence and docs folders are left out.
+- The number libertycity.net puts at the end of file names is no longer part of a mod's name.
+
 ## 1.1.1 (2026-12-29)
 
 - A program in a subfolder of a mod's own `mods\` or `plugins\` folder, beside its .asi plugin (SUBWOOFER++'s

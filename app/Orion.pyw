@@ -195,16 +195,22 @@ class Api:
         p = T.load_tracked()["paths"]
         on = L.current()
         here = on.paths if on else p   # the launcher being shown: the footer's folder buttons follow it
-        return {"mods": here.get("larp_mods"), "runner": on.home if on else p.get("runner"), "game": p.get("game"),
+        return {"mods": here.get("larp_mods"), "runner": on.home if on else T.main_home(p), "game": p.get("game"),
                 "tools": T.DATA, "backups": T.ACH_BACKUPS, "achievements": p.get("achievements_dir"),
                 "downloads": T.downloads_dir(), "mod_backups": T.expand("{mod_backups}", p), "americas": p.get("americas_exe")}
 
     # ---- data
     def load(self):
         log("window loaded")
+        try:
+            back = L.recover()   # a change of the main launcher that didn't finish (PC or Orion went down)
+            if back:
+                log("main launcher: %s" % back)
+        except Exception:
+            log(traceback.format_exc())
         return {"updates": L.view(), "mods": T.mods_view(), "runners": T.runners_view(), "catalog": T.catalog_view(),
                 "ach": T.ach_status(), "settings": T.public_settings(), "startup": os.path.exists(STARTUP_LNK),
-                "folders": T.paths_view(), "links": link_handler_state(), "version": T.VERSION,
+                "folders": T.paths_view(), "launchers": L.launchers_view(), "links": link_handler_state(), "version": T.VERSION,
                 "cars": T.vodka_cars_status(), "failed": T.failed_view(),
                 "paths": self._paths()}
 
@@ -261,14 +267,14 @@ class Api:
     # ---- launchers side by side (launchers.py): each has its own list, switches and presets
     def _game_name(self):
         k = L.running() if self._game else ""
-        return L.KINDS[k]["name"] if k else ""
+        return T.launchers()[k]["name"] if k else ""
 
-    def _launcher_do(self, what, fn):
-        """One change in the launcher being shown; nothing for the main one."""
+    def _launcher_do(self, what, fn, main=False):
+        """One change in the launcher being shown; for the main one only what works there too (main)."""
         with self._lock:
             if "updates" in self._busy:
                 return {"ok": False, "msg": "Wait for the update check to finish."}
-        who = L.current()
+        who = L.current() or (L.main() if main else None)
         if not who:
             return {"ok": False, "msg": "This is the main launcher.", "updates": L.view()}
         r = self._job("launcher", lambda p: fn(who))
@@ -290,7 +296,72 @@ class Api:
         return self._launcher_do("copy all", lambda w: w.copy_all())
 
     def launcher_all(self, on):
-        return self._launcher_do("all mods " + ("on" if on else "off"), lambda w: w.set_all(bool(on)))
+        return self._launcher_do("all mods " + ("on" if on else "off"), lambda w: w.set_all(bool(on)), main=True)
+
+    # ---- Settings > Launchers: which one is the main one, and launchers Orion doesn't know by itself
+    def _launchers_job(self, what, fn):
+        with self._lock:
+            if "updates" in self._busy:
+                return {"ok": False, "msg": "Wait for the update check to finish."}
+        r = self._job("launcher", lambda p: fn())
+        r = r if "error" not in r else {"ok": False, "msg": r["error"]}
+        log("%s: %s" % (what, r["msg"]))
+        return dict(r, updates=L.view(), launchers=L.launchers_view(), folders=T.paths_view(), paths=self._paths(), cars=T.vodka_cars_status())
+
+    def launcher_main(self, lid, look=False):
+        """Make a launcher the main one; look = only say what that would do."""
+        if look:
+            return L.make_main(lid, look=True)
+
+        def change():
+            r = L.make_main(lid)
+            if r["ok"]:
+                T.save_setting("launcher", lid)
+            return r
+        return self._launchers_job("main launcher " + str(lid), change)
+
+    def launcher_undo(self):
+        def back():
+            r = L.undo_main()
+            if r["ok"]:
+                T.save_setting("launcher", L.main_id(T.load_tracked()["paths"]))
+            return r
+        return self._launchers_job("main launcher, taken back", back)
+
+    def _pick(self, start, program):
+        start = start if start and os.path.isdir(start) else os.path.expanduser("~")
+        kind = webview.FileDialog.OPEN if program else webview.FileDialog.FOLDER
+        more = {"file_types": ("Programs (*.exe)", "All files (*.*)")} if program else {}
+        got = webview.windows[0].create_file_dialog(kind, directory=start, **more)
+        return (got[0] if isinstance(got, (list, tuple)) else got) if got else None
+
+    def launcher_guess(self):
+        """Pick a launcher's program, and say where it probably keeps its mods. Nothing is saved yet."""
+        try:
+            p = T.load_tracked()["paths"]
+            exe = self._pick(os.path.dirname(T.main_home(p) or ""), True)
+            return dict(L.guess(exe), ok=True, path=exe) if exe else {"ok": True, "cancelled": True}
+        except Exception as e:
+            return {"ok": False, "msg": T.short_err(e)}
+
+    def launcher_add(self, exe, name, places):
+        return self._launchers_job("add launcher", lambda: L.add(exe, name, places))
+
+    def launcher_folder(self, lid):
+        """Pick where a launcher is on this PC."""
+        try:
+            k = T.launchers()[lid]
+            exe = self._pick(next((x["folder"] for x in L.launchers_view()["launchers"] if x["id"] == lid), ""), True)
+        except Exception as e:
+            return {"ok": False, "msg": T.short_err(e)}
+        if not exe:
+            return {"ok": True, "cancelled": True}
+        if os.path.basename(exe).lower() != k["exe"].lower():
+            return {"ok": False, "msg": "Pick %s itself." % k["exe"]}
+        return self._launchers_job("folder of " + lid, lambda: L.set_home(lid, os.path.dirname(exe)))
+
+    def launcher_remove(self, lid):
+        return self._launchers_job("remove launcher " + str(lid), lambda: L.remove(lid))
 
     # ---- presets (named sets of which mods are on)
     def preset_apply(self, name):
@@ -550,11 +621,11 @@ class Api:
     def set_folder(self, key, value):
         r = T.set_path(key, value)
         log("folder %s: %s" % (key, "saved" if r["ok"] else "not saved"))
-        return dict(r, folders=T.paths_view(), paths=self._paths())
+        return dict(r, folders=T.paths_view(), paths=self._paths(), launchers=L.launchers_view(), updates=L.view())
 
     def detect_folders(self):
         r = T.detect_apply()
-        return dict(r, folders=T.paths_view(), paths=self._paths())
+        return dict(r, folders=T.paths_view(), paths=self._paths(), launchers=L.launchers_view(), updates=L.view())
 
     def browse_folder(self, key):
         """Windows' own folder (or file) picker, starting at what's set now."""
