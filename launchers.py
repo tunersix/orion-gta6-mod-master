@@ -309,7 +309,8 @@ class Launcher:
                 r.update(status="half on, half off", cls="bad")
             elif diff:
                 r.update(status="differs from %s's" % self.main_name, cls="up", can_copy=not self.parked)
-            elif r["status"] == T.NOT_HERE:   # only this launcher has it: the main one had no version to compare
+            elif r["status"] == T.NOT_HERE or ver and r["status"] in ("update available", "up to date"):   # the version in this
+                # launcher counts, not the main one's
                 r["status"], r["cls"] = T.compared(row["latest"], ver, m, self.paths)
             out.append(r)
         note = "%d car pack%s: managed in %s only." % (cars, "" if cars == 1 else "s", self.main_name) if cars else ""
