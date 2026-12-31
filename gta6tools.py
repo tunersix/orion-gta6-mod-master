@@ -30,6 +30,7 @@ The desktop app, Orion (app\\Orion.pyw), uses these functions; they also work fr
 Your data (tracked.json, state\\, reports\\, backups\\, mod-backups\\) lives next to this file, or in the
 folder the ORION_HOME environment variable names.
 """
+import contextlib
 import ctypes
 import ctypes.wintypes as wt
 import datetime as dt
@@ -39,6 +40,7 @@ import html
 import io
 import json
 import filecmp
+import functools
 import os
 import re
 import shutil
@@ -77,7 +79,8 @@ VM6 = "https://vicemods6.com"  # Vice Mods VI: its sitemap lists every mod; the 
 VM6_LINK = r"https?://(www\.)?vicemods6\.com/mods/([^/\s#?]+)/([^/\s#?]+)"
 LC = "https://libertycity.net"  # LibertyCity: the GTA 6 file listing pages carry each file's details (schema.org data)
 LC_LINK = r"https?://(www\.)?libertycity\.net/files/gta-6/(\d+-[a-z0-9-]+)\.html"
-PORTWATCH = "https://raw.githubusercontent.com/4lwayz/portwatch-vi/main/data/community.json"
+PORTWATCH = "https://portwatch-vi.xyz/data/community.json"   # (its GitHub copy stopped on 2026-12-11)
+PORTWATCH_PAGE = "https://portwatch-vi.xyz/lab/"
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: no console flashes when run from the app
 RATE = {"github_remaining": None, "github_reset": None}
 FILE_LOCK = threading.RLock()
@@ -90,6 +93,54 @@ for _d in (STATE, REPORTS, BACKUPS, ACH_BACKUPS):
 
 def now_iso():
     return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+_LOOK = threading.local()
+
+
+@contextlib.contextmanager
+def one_look():
+    """While the list is made, each folder is read once instead of asking Windows about every file in it (this thread only).
+    Only for looking: code that changes files asks Windows itself."""
+    if getattr(_LOOK, "seen", None) is not None:
+        yield
+        return
+    _LOOK.seen = {}
+    try:
+        yield
+    finally:
+        _LOOK.seen = None
+
+
+def _seen(path):
+    """What this look's folder listing says about a path: its entry, None (not there), or False (ask Windows)."""
+    seen = getattr(_LOOK, "seen", None)
+    d, n = os.path.split(path)
+    if seen is None or not d or not n or n[-1] in ". " or "~" in n or not n.isascii():
+        return False
+    if d not in seen:
+        try:
+            with os.scandir(d) as it:
+                seen[d] = {e.name.lower(): e for e in it}
+        except (FileNotFoundError, NotADirectoryError):
+            seen[d] = {}
+        except OSError:
+            seen[d] = None
+    if seen[d] is None:
+        return False
+    e = seen[d].get(n.lower())
+    return False if e and e.stat(follow_symlinks=False).st_file_attributes & 0x400 else e   # (a link: Windows follows it)
+
+
+def exists(path):
+    e = _seen(path)
+    return os.path.exists(path) if e is False else e is not None
+
+
+def stat(path):
+    """Size and times (no file number or link count: those need os.stat)."""
+    e = _seen(path)
+    return e.stat(follow_symlinks=False) if e else os.stat(path)
 
 
 def load_json(path, default):
@@ -1693,6 +1744,11 @@ def _app_gone(m, paths):
 
 def manager_view():
     """Every tracked mod with its on/off state read now, and the newest releases from the last check."""
+    with one_look():
+        return _manager_view()
+
+
+def _manager_view():
     data = load_tracked()
     paths = data.get("paths", {})
     cache = load_json(UPDATES_CACHE, None) or {}
@@ -1771,14 +1827,20 @@ def _fixlist():
     return rows
 
 
-def _fix_hits(cell, car, by_host):
-    """Is a FIXLIST row (its Car cell, e.g. '992 Turbo S (comet7)' or 'RC F, RS3, E63, RSX') about this car?"""
+@functools.lru_cache(maxsize=4096)
+def _fix_cell(cell):
+    """A FIXLIST row's Car cell taken apart: (is it about a full-detail build, its GTA cars, its car names)."""
     vcs = bool(re.search(r"\bVCS\b|full detail", cell, re.I))
     cell = re.sub(r"\bVCS\b|full detail", "", cell, flags=re.I)  # build tags, not car names
     hosts = re.findall(r"\(([^)]*)\)", cell)
+    return vcs, hosts, [_alnum(x) for x in re.sub(r"\([^)]*\)", "", cell).split(",") if _alnum(x)]
+
+
+def _fix_hits(cell, car, by_host):
+    """Is a FIXLIST row (its Car cell, e.g. '992 Turbo S (comet7)' or 'RC F, RS3, E63, RSX') about this car?"""
+    vcs, hosts, names = _fix_cell(cell)
     if vcs and car.get("kind") == "car-stream" and any(h.strip().lower() == car["host"] for h in hosts):
         return True  # a full-detail row names its GTA car: one full-detail pack per car
-    names = [_alnum(x) for x in re.sub(r"\([^)]*\)", "", cell).split(",") if _alnum(x)]
     short, title = _alnum(car["short"]), _alnum(car["real"])
     by_name = any(n == short or short.startswith(n) or n.startswith(short) or (len(n) > 3 and n in title) for n in names)
     if any(h.strip().lower() == car["host"] for h in hosts):
@@ -1857,10 +1919,9 @@ def cars_view(data, rows):
             if len(by_host.get(c["host"], [])) > 1 else []
         # full-detail (VCS) packs and the old squeezed packs are separate builds: each shows only its own rows
         # (a row about the VCS build says "VCS" or "full detail" in its Car cell)
-        vcs_row = lambda cell: bool(re.search(r"\bVCS\b|full detail", cell, re.I))
         c["fixes"] = [{"car": cell, "problem": prob, "status": s} for cell, prob, s in fixes
-                      if _fix_hits(cell, c, by_host) and not s.lower().startswith(("fixed", "done"))
-                      and vcs_row(cell) == (c["kind"] == "car-stream")]
+                      if _fix_cell(cell)[0] == (c["kind"] == "car-stream") and _fix_hits(cell, c, by_host)
+                      and not s.lower().startswith(("fixed", "done"))]
         c["open"] = sum(1 for f in c["fixes"] if f["status"].lower() != "note")
     # car-builds\OPEN-NOW.json: the curated list of what is really still open per pack (FIXLIST.md is the full history,
     # so many of its rows are long done or replaced). When a pack has an entry there, Orion shows that instead.
@@ -1875,11 +1936,16 @@ def cars_view(data, rows):
     return out
 
 
+_THUMB_CARS = {}
+
+
 def car_thumb(name):
     """A small picture of a car pack (from car-builds\\cars\\<car>\\renders) as a data: URL, or None. Cached in state\\car-thumbs."""
     import base64
     data = load_tracked()
-    c = cars_view(data, []).get(name) or {}
+    if _THUMB_CARS.get("t", 0) < time.time() - 5:   # (the page asks for every car's picture, one after the other)
+        _THUMB_CARS.update(v=cars_view(data, []), t=time.time())
+    c = _THUMB_CARS["v"].get(name) or {}
     rd = c.get("renders")
     pics = []
     # an in-game photo from the car test (car-builds\ingame-shots\latest\<host>.jpg) wins when it is newer than the
@@ -1988,8 +2054,13 @@ def _manifest_path(name):
 def _store_files(store):
     out = []
     for root, _dirs, files in os.walk(store):
-        out += [os.path.relpath(os.path.join(root, f), store) for f in files]
+        d = root[len(store):].lstrip("\\/")
+        out += [d + "\\" + f for f in files] if d else files
     return out
+
+
+def _any_file(store):
+    return any(files for _root, _dirs, files in os.walk(store))
 
 
 def _prune(top, rels):
@@ -2029,8 +2100,8 @@ def mod_state(m, paths):
         return None
     if "files" in t:
         fs = [expand(f, paths) for f in t["files"]]
-        on = sum(os.path.exists(f) for f in fs)
-        off = sum(os.path.exists(f + OFF) for f in fs)
+        on = sum(exists(f) for f in fs)
+        off = sum(exists(f + OFF) for f in fs)
         if on == len(fs) and not off:
             return "on"
         if off == len(fs) and not on:
@@ -2039,13 +2110,13 @@ def mod_state(m, paths):
     store, dest = expand(t["store"], paths), expand(t["dest"], paths)
     if t.get("whole"):  # everything in dest (the VCS rebuilt set): no list of files, VCS changes it on its own
         here = os.path.isdir(dest) and bool(_whole_files(dest, paths))  # (not Orion's badge-texture stores)
-        stored = os.path.isdir(store) and bool(_store_files(store))
+        stored = _any_file(store)
         return "mixed" if here and stored else "on" if here else "off" if stored else "missing"
     man = load_json(_manifest_path(m["name"]), None)
-    stored = os.path.isdir(store) and bool(_store_files(store))
+    stored = _any_file(store)
     if man:
         at = placer(t["dest"], paths)
-        here = all(os.path.exists(at(r)) for r in man["files"])
+        here = all(exists(at(r)) for r in man["files"])
         return "on" if here and not stored else "mixed"
     return "off" if stored else "missing"
 
@@ -6130,60 +6201,99 @@ def mods_mark(keys=None, hidden=None):
 
 # ---------------------------------------------------------------- runner news
 
-RUNNER_OVERRIDES = {  # builds PortWatch lists without a repo, or with one that has moved
-    "gimmzy": {"gtahub": "gimzzy/GimzzyLarp"},
+RUNNER_OVERRIDES = {  # builds PortWatch lists without a page Orion can read releases from, or with one that has moved
+    "larpcity": {"forgejo": "git.larpcity.xyz/larpcity/larp"},
     "darner": {"gtahub": "TrustNo1/Darner"},
+    "coroq": {"gtahub": "InternalEXE/coroq"},
+    "vodka-continued": {"gtahub": "ClemEsBot1/vodka-continued"},
+    "wingvin": {"gtahub": "wingvindev/WingVIn"},
 }
-EXTRA_RUNNERS = [  # runners Americas Launcher offers that PortWatch doesn't rate
-    {"name": "larp-more-better", "source": {"github": "larp-more-better/larp-more-better"}},
-]
+OWN_RUNNERS = {  # the launchers Orion knows: shown while they're on this PC, whatever PortWatch says about them
+    "tequila": {"github": "recompdev/tequila"},
+    "darner": {"gtahub": "TrustNo1/Darner"},
+    "vodka": {"gtahub": "skuza/vodka"},
+    "vodka-continued": {"gtahub": "ClemEsBot1/vodka-continued"},
+}
+PORTWATCH_KEPT = os.path.join(STATE, "portwatch.json")   # the last list that could be read
 
 
 def _runner_source(name, repo):
     o = RUNNER_OVERRIDES.get((name or "").lower())
     if o:
         return dict(o)
-    if not repo:
-        return None
-    return {"forgejo": repo} if repo.count("/") >= 2 else {"github": repo}
+    repo = (repo or "").strip().strip("/")
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        return {"github": repo}
+    if re.fullmatch(r"[\w-]+(\.[\w-]+)+/[\w.-]+/[\w.-]+", repo) and not repo.lower().startswith("gitlab."):
+        return {"forgejo": repo}
+    return None   # Radicle, GitLab or no page at all: nothing Orion can read releases from
+
+
+def _portwatch_list(problems):
+    """PortWatch's list of builds, or the last one that could be read."""
+    if not source_on("portwatch"):
+        return {}
+    try:
+        pw = json.loads(http_get(PORTWATCH, accept="application/json"))
+        if not pw.get("builds"):
+            raise ValueError("its list is empty")
+        save_json(PORTWATCH_KEPT, pw)
+        return pw
+    except Exception as e:
+        problems.append("PortWatch: " + short_err(e))
+        return load_json(PORTWATCH_KEPT, None) or {}
+
+
+def _runners_here(paths):
+    """The launchers on this PC: {id: name}."""
+    import launchers as L
+    out = {k: launchers()[k]["name"] for k in L.find(paths)}
+    if main_home(paths):
+        out[main_id(paths)] = main_name(paths)
+    return out
 
 
 def runner_news(progress=None):
-    _p(progress, "Reading the PortWatch community list...")
-    problems, pw = [], {}
-    try:
-        if source_on("portwatch"):
-            pw = json.loads(http_get(PORTWATCH, accept="application/json"))
-    except Exception as e:
-        problems.append("PortWatch: " + short_err(e))
-    settings = load_settings()
-    mine = {s["github"].lower() for e in load_tracked()["mods"] for s in mod_sources(e) if s.get("github")}
-    picks = []
+    _p(progress, "Reading PortWatch's list...")
+    problems = []
+    pw, settings, tracked = _portwatch_list(problems), load_settings(), load_tracked()
+    mine = {s["github"].lower() for e in tracked["mods"] for s in mod_sources(e) if s.get("github")}
+    here = _runners_here(tracked["paths"])
+    builds = {}
     for key, b in (pw.get("builds") or {}).items():
-        if b.get("status") == "retired" or (b.get("testers") or 0) < settings["min_testers"]:
+        n = (b.get("name") or key).lower()
+        old = builds.get(n)   # one name twice: the one still being tested
+        if not old or (b.get("status") != "retired", b.get("testers") or 0) > (old[1].get("status") != "retired", old[1].get("testers") or 0):
+            builds[n] = (key, b)
+    picks = []
+    for lid, name in here.items():
+        key, b = builds.pop(lid.lower(), None) or builds.pop(name.lower(), None) or ("", {})
+        src = OWN_RUNNERS.get(lid) or _runner_source(b.get("name"), b.get("repo"))
+        if src or b:
+            picks.append((name, key, src, b, True))
+    for key, b in builds.values():
+        if b.get("status") != "testing" or (b.get("testers") or 0) < settings["min_testers"]:
             continue
         src = _runner_source(b.get("name"), b.get("repo"))
-        if src:
-            picks.append((b.get("name") or key, src, b))
-    have = {json.dumps(p[1], sort_keys=True).lower() for p in picks}
-    for x in EXTRA_RUNNERS:
-        if json.dumps(x["source"], sort_keys=True).lower() not in have:
-            picks.append((x["name"], x["source"], {}))
+        picks.append((b.get("name") or key, key, src, b, bool(src) and (src.get("github") or "").lower() in mine))
+    before = {r["key"]: r for r in (load_json(RUNNERS_CACHE, None) or {}).get("runners") or []}
     runners = []
-    for i, (name, src, b) in enumerate(picks):
+    for i, (name, key, src, b, yours) in enumerate(picks):
         _p(progress, "Checking %s (%d of %d)..." % (name, i + 1, len(picks)))
         lab, gta = b.get("lab") or {}, b.get("gta") or {}
-        r = {"key": json.dumps(src, sort_keys=True), "name": name, "page": repo_page(src),
-             "yours": (src.get("github") or "").lower() in mine, "status": b.get("status"),
+        r = {"key": json.dumps(src, sort_keys=True) if src else "portwatch:" + key, "name": name,
+             "page": repo_page(src) if src else PORTWATCH_PAGE, "yours": yours, "status": b.get("status"),
              "testers": b.get("testers"), "reports": b.get("reports"), "lab": lab.get("score"),
              "reached": lab.get("reached"), "fps": gta.get("fps"), "crashes": b.get("crashesPerHour"),
-             "works": b.get("worksShare"), "release": None, "error": ""}
+             "works": b.get("worksShare"), "release": None, "error": "" if src else "No release page Orion can check. The name opens PortWatch."}
         try:
-            r["release"] = latest_release(dict(src, prerelease=True))
+            r["release"] = latest_release(dict(src, prerelease=True)) if src else None
         except Exception as e:
-            r["error"] = short_err(e)
+            r["release"], r["error"] = (before.get(r["key"]) or {}).get("release"), short_err(e)   # what was known, not an empty card
+            if getattr(e, "code", 0) in (404, 410, 451):
+                r["error"] = "Its download page is gone, so there are no new versions of it."
         runners.append(r)
-    runners.sort(key=lambda r: -_ts((r["release"] or {}).get("date")))
+    runners.sort(key=lambda r: (not r["yours"], -_ts((r["release"] or {}).get("date")), -(r["testers"] or 0)))
     seen = load_json(SEEN_RUNNERS, None)
     if seen is None:  # first run: everything counts as read
         save_json(SEEN_RUNNERS, {r["key"]: (r["release"] or {}).get("tag") for r in runners})

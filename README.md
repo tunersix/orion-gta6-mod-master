@@ -41,7 +41,7 @@ when they update, installs new ones after a safety check, and switches them on a
 - **Your choice of main launcher** (Settings > Launchers): new mods and updates go into the main one. Changing it keeps
   every mod on or off as it is in each launcher and leaves the old one's folder alone, and it can be taken back. A
   launcher Orion doesn't know can be added there: pick its program and say where it keeps its mods.
-- **Runner news**: newest releases of the runners/forks people actually use (PortWatch's community list).
+- **Runner news**: newest releases of the launchers on your PC and of the runners/forks people actually use (PortWatch's community list).
 - **Achievement guard** (for the SumoNoir Achievements mod): when an online session reports every achievement
   at once, Orion puts your real progress back when the game closes. Backups of every change are kept.
 - **Car packs and Vodka car support**: car packs (`patches.txt` + replacement files) are installed like any

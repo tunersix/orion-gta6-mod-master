@@ -10,11 +10,12 @@ Settings files a launcher already has (.ini, .json...) are never overwritten by 
 in <Backups folder>\\launchers\\<id>\\replaced.
 """
 import datetime as dt
-import filecmp
 import hashlib
 import os
 import re
 import shutil
+import threading
+import time
 
 import gta6tools as T
 
@@ -23,7 +24,9 @@ SETTINGS = (".ini", ".json", ".cfg", ".toml")          # a launcher keeps its ow
 DOCS = re.compile(r"(?i)(^|\\)(licenses?|docs)\\|(^|\\)(readme|licen[cs]e|changelog|notice|credits)[^\\]*$|\.(md|url|pdf)$")
 SKIP = (".log", ".old", ".off", ".previous", ".part", ".tmp")
 DIR = os.path.join(T.STATE, "launchers")
-_cmp = {}
+_cmp, _new, _cmp_lock, _wait = {}, set(), threading.Lock(), threading.local()
+WAIT = 2   # seconds the list waits for files that were never compared; warm() does the rest
+SEEN_SAME = os.path.join(DIR, "compared.json")
 SIGN_MODS = getattr(T, "SIGN_MODS", ())                # mods of which only one may be on
 _car_kind = getattr(T, "_car_kind", lambda m: (m.get("installer") or {}).get("kind") == "car-pack")
 
@@ -35,13 +38,71 @@ def _is_setting(rel):
 
 def _same(a, b):
     """Same content? Remembered by size and time, so the list stays quick. Files over 50 MB: size and time only."""
+    sa, sb = T.stat(a), T.stat(b)
+    if sa.st_size == sb.st_size:
+        known = _remembered(a, sa, b, sb)
+        if known and not known["linked"]:   # (a folder's listing can be behind for a file with more than one name)
+            return known["same"]
+        if getattr(_wait, "until", None) and time.monotonic() > _wait.until:   # the list has waited long enough: see view()
+            _wait.left += 1
+            return True
     sa, sb = os.stat(a), os.stat(b)
     if sa.st_size != sb.st_size:
         return False
-    k = (a, sa.st_mtime_ns, b, sb.st_mtime_ns)
-    if k not in _cmp:
-        _cmp[k] = filecmp.cmp(a, b, shallow=sa.st_size > 50_000_000)
-    return _cmp[k]
+    if sa.st_ino and (sa.st_ino, sa.st_dev) == (sb.st_ino, sb.st_dev):
+        return True   # one file with two names (see _copy_or_link)
+    known = _remembered(a, sa, b, sb)
+    if known:
+        return known["same"]
+    if getattr(_wait, "until", None) == 0:
+        _wait.until = time.monotonic() + WAIT
+    same = sa.st_size > 50_000_000 and sa.st_mtime_ns == sb.st_mtime_ns or _compare(a, b)
+    if same is None:
+        _wait.left += 1
+        return True
+    with _cmp_lock:
+        _cmp[a + "|" + b] = {"size": sa.st_size, "times": [sa.st_mtime_ns, sb.st_mtime_ns], "same": same,
+                             "linked": max(sa.st_nlink, sb.st_nlink) > 1}
+        _new.add(a + "|" + b)
+    return same
+
+
+def _compare(a, b):
+    """Read both. None when the list has waited long enough."""
+    until = getattr(_wait, "until", None)
+    with open(a, "rb") as x, open(b, "rb") as y:
+        while True:
+            p, q = x.read(1 << 20), y.read(1 << 20)
+            if p != q or not p:
+                return p == q
+            if until and time.monotonic() > until:
+                return None
+
+
+def _remembered(a, sa, b, sb):
+    """What comparing these two said, if neither has changed since."""
+    with _cmp_lock:
+        if "" not in _cmp:
+            old = T.load_json(SEEN_SAME, None) or {}
+            _cmp.update({k: v for k, v in old.items() if isinstance(v, dict)} if len(old) < 100_000 else {})   # (that many: mostly files that are gone)
+            _cmp[""] = {}
+        k = _cmp.get(a + "|" + b)
+    return k if k and k["size"] == sa.st_size == sb.st_size and k["times"] == [sa.st_mtime_ns, sb.st_mtime_ns] else None
+
+
+def _keep_compared():
+    """What was compared stays known after a restart: reading every mod's files again took minutes on a slow PC."""
+    with _cmp_lock:
+        new, keep = set(_new), dict(_cmp)
+    if not new:
+        return
+    try:   # (not while holding _cmp_lock: saving waits for FILE_LOCK, whose holder may be comparing)
+        T_makedirs(DIR)
+        T.save_json(SEEN_SAME, keep)
+    except OSError:
+        return
+    with _cmp_lock:
+        _new.difference_update(new)
 
 
 class Launcher:
@@ -86,7 +147,7 @@ class Launcher:
                     return []
                 src = T.expand(f, self.main)
                 same = os.path.basename(r).lower() == os.path.basename(src).lower()
-                src = src if os.path.exists(src) else src + T.OFF if os.path.exists(src + T.OFF) else None
+                src = src if T.exists(src) else src + T.OFF if T.exists(src + T.OFF) else None
                 if src and not same:
                     src = None   # started by a file of another name here: not the same file, so never compared or copied
                 out.append((r, src, True))
@@ -100,7 +161,7 @@ class Launcher:
                 rels = man["files"] if man else T._store_files(store) if os.path.isdir(store) else []
                 code = any(r.lower().endswith(CODE) for r in rels)
                 rels = [r.replace("/", "\\") for r in rels]
-                self.lists[m["name"]] = [(f, at(f) if not man or os.path.exists(at(f)) else None,
+                self.lists[m["name"]] = [(f, at(f) if not man or T.exists(at(f)) else None,
                                           f.lower().endswith(CODE) if code else not (DOCS.search(f) or _is_setting(f))) for f in rels]
             roots = {}   # where each top folder of the mod belongs here (the maps only look at the first parts of a path)
             for f, src, need in self.lists[m["name"]]:
@@ -162,9 +223,9 @@ class Launcher:
         files = self.files(m) if files is None else files
         man = T.load_json(self._man(m), None)
         need = [r for r, _, n in files if n]
-        here = any(os.path.exists(self.path(r)) for r in need)
+        here = any(T.exists(self.path(r)) for r in need)
         if man:
-            kept = all(os.path.exists(os.path.join(self._off_dir(m), r)) for r in man["files"])
+            kept = all(T.exists(os.path.join(self._off_dir(m), r)) for r in man["files"])
             return "off" if kept and not here else "mixed"
         if not need:
             return None
@@ -172,12 +233,14 @@ class Launcher:
 
     def dotted(self, m, need):
         """Switched off where it is, as the main launcher does it (its files renamed to .off): from when this was the main one."""
-        return bool((m.get("toggle") or {}).get("files")) and all(os.path.exists(self.path(r) + T.OFF) for r in need)
+        return bool((m.get("toggle") or {}).get("files")) and all(T.exists(self.path(r) + T.OFF) for r in need)
 
     def kept_at(self, m, r, state):
         """Where a file of the mod is right now, while the mod is on or off here."""
+        if state != "off":
+            return self.path(r)
         p = os.path.join(self._off_dir(m), r)
-        return self.path(r) if state != "off" else p if os.path.exists(p) or not os.path.exists(self.path(r) + T.OFF) else self.path(r) + T.OFF
+        return p if T.exists(p) or not T.exists(self.path(r) + T.OFF) else self.path(r) + T.OFF
 
     def differs(self, m, files=None, state=None):
         """True when this launcher's copy isn't the main launcher's (settings and read-mes don't count)."""
@@ -190,7 +253,7 @@ class Launcher:
                 continue
             p = self.kept_at(m, r, state)
             try:
-                if not os.path.exists(p) or not _same(src, p):
+                if not _same(src, p):
                     return True
             except OSError:
                 return True
@@ -234,7 +297,7 @@ class Launcher:
             ver, r["installed"], r["note"] = self._label(m, st, diff)
             r["note"] = "; ".join(x for x in (r["note"], row.get("kept")) if x)
             main = [self.kept_at(m, x, st) for x, _, n in files if n]
-            main = next((p for p in main if os.path.exists(p)), None)
+            main = next((p for p in main if T.exists(p)), None)
             r["changed"], r["folder"] = (T._mtime_iso(main), os.path.dirname(main)) if main else (None, None)
             if not ok and st == "absent":
                 r.update(only=True, status="not for %s" % self.name, cls="watch", state=None, can_install=False,
@@ -554,18 +617,68 @@ def use(lid):
     return {"ok": True, "msg": ""}
 
 
-def warm():
-    """Compare the other launchers' files once in the background, so the first switch to them is quick."""
-    data, lists = T.load_tracked(), {}
-    for k, h in find(data["paths"]).items():
+def warm(after=lambda: None):
+    """Compare the other launchers' files once in the background, the one being shown first, so the list and the first switch
+    to them are quick. after: called when a launcher is done."""
+    data, lists, shown = T.load_tracked(), {}, T.load_settings().get("launcher")
+    for k, h in sorted(find(data["paths"]).items(), key=lambda x: x[0] != shown):
         o = Launcher(k, h, data, lists)
-        for m in data["mods"]:
-            if o._listed(m) and not o._cars(m):
-                o.differs(m)
+        with T.one_look():
+            for m in data["mods"]:
+                if o._listed(m) and not o._cars(m):
+                    o.differs(m)
+        _keep_compared()
+        after()
+
+
+ONE_LOADER = os.path.join("packages", "orion-one-loader", "vise.mod.json")
+VISE_OWN = ("vise-luau.asi", "vise-menu.asi", "vise-vfs.asi", "vise-mnk.asi")   # VISE refuses a list that names these
+
+
+def one_loader(home, off=""):
+    """Keep every mod in a launcher's mods folder from starting twice. ViceHook starts a copy of each one, and in a native
+    launcher VISE starts the file itself when it gets there first: then two copies run, which breaks mods and can crash the
+    game. VISE leaves files alone that a package of its own lists, so this list names them all, and ViceHook alone starts them.
+    Returns True when the list changed."""
+    mods, p = os.path.join(home, "mods"), os.path.join(home, ONE_LOADER)
+    need = os.path.isfile(os.path.join(home, "vise_core.dll")) and os.path.isfile(os.path.join(mods, "ViceHook.dll"))
+    if not need:   # VISE alone: it starts the mods itself, and a list would keep them all off
+        if not os.path.isfile(p):
+            return False
+        os.remove(p)
+        for d in (os.path.dirname(p), os.path.dirname(os.path.dirname(p))):
+            if not os.listdir(d):
+                os.rmdir(d)
+        return True
+    names = {}
+    kept = [os.path.join(off, d, "mods") for d in os.listdir(off)] if off and os.path.isdir(off) else []   # the ones that are off
+    for d in [mods] + kept:
+        for n in os.listdir(d) if os.path.isdir(d) else []:
+            if n.lower().endswith(".asi") and len(n) > 4 and n.lower() not in VISE_OWN:
+                names.setdefault(n.lower(), n)
+    new = {"schema": "vise.mod.v1", "id": "orion-one-loader", "name": "Orion: ViceHook alone starts the mods in the mods folder",
+           "version": "1", "plugins": ["plugins/" + names[k] for k in sorted(names)]}
+    if T.load_json(p, None) == new:
+        return False
+    T_makedirs(os.path.dirname(p))
+    T.save_json(p, new)
+    return True
 
 
 def view():
     """The window's list for the launcher being shown: the main one's as ever, or another launcher's own."""
+    _wait.until, _wait.left = 0, 0
+    try:
+        with T.one_look():
+            v = _view()
+        if _wait.left:   # many new files: the list doesn't wait for them, and says so ("comparing") until warm() has run
+            v["comparing"] = True
+        return v
+    finally:
+        _wait.until = None
+
+
+def _view():
     v = T.manager_view()
     data = T.load_tracked()
     paths, mine = data["paths"], main_id(data["paths"])
@@ -599,6 +712,13 @@ def view():
         v = mine_v
     v.update(launchers=infos, launcher=shown, main_name=main_name(paths))
     v.setdefault("hidden_note", "")
+    for o in others + ([boss] if boss else []):
+        try:
+            if o.id != "vodka" and running() != o.id:
+                one_loader(o.home, os.path.join(o.store, "off"))
+        except OSError:
+            pass   # (the list view doesn't depend on it; the next one tries again)
+    _keep_compared()
     return v
 
 

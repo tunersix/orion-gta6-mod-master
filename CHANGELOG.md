@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Runner news reads PortWatch's own site: the copy of its list on GitHub stopped on 2026-12-11. The launchers on this PC
+  come first, also when PortWatch no longer rates them. A build without a release page Orion can read opens PortWatch, a
+  page that is gone says so, and when PortWatch can't be reached the last list and the last known releases stay.
+- Mods no longer start twice in a launcher where VISE and ViceHook both load the `mods` folder (Tequila, for example).
+  Orion keeps a small VISE package there, `packages\orion-one-loader`, that names the mods ViceHook starts, so VISE leaves
+  them alone. Deleting that folder undoes it until Orion looks at that launcher again.
+- Orion opens faster: files that need comparing are compared in the background, and the list fills in when that is done.
+
 ## 1.2.0 (2026-12-30)
 
 - Choose the main launcher in Settings > Launchers (or `gta6tools.py launchers main <id>`): new mods and updates go into

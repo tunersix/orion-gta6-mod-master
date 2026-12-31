@@ -558,7 +558,7 @@ function renderUpdates(){
     <label class="note"><input type="checkbox" id="mmUps" ${S.onlyUps?"checked":""}> Only updates</label><span class="grow"></span>
     <span class="note">${nOn} on · ${nOff} off${nAbs ? ` · ${nAbs} not in ${esc(lName())}` : ""}${S.game ? ' · <span class="up">close ' + esc(S.gameName || "the game") + ' to switch mods</span>' : ""}</span></div>`;
   h += parkedBanner() + presetBar();
-  h += `<div class="summary">${ups.length ? `<b class="up">${ups.length} update${ups.length>1?"s":""} available</b>` : '<b class="ok">Everything you have is up to date</b>'}${bad.length ? ` <span class="bad">· ${bad.length} couldn't be checked</span>` : ""}${nCopy ? ` <span class="note">· ${nCopy} differ${nCopy > 1 ? "" : "s"} from ${esc(mainName())}'s copy</span>` : ""}</div>`;
+  h += `<div class="summary">${ups.length ? `<b class="up">${ups.length} update${ups.length>1?"s":""} available</b>` : '<b class="ok">Everything you have is up to date</b>'}${bad.length ? ` <span class="bad">· ${bad.length} couldn't be checked</span>` : ""}${nCopy ? ` <span class="note">· ${nCopy} differ${nCopy > 1 ? "" : "s"} from ${esc(mainName())}'s copy</span>` : ""}${u.comparing ? ` <span class="note">· <span class="spin"></span>still comparing files with ${esc(mainName())}'s copies</span>` : ""}</div>`;
   if(carsLost() && !side) h += `<div class="alert warn"><b class="bad">Vodka lost car support.</b> <span class="note">A Vodka update rebuilt it without the car-pack feature, so ${S.cars.packs.map(esc).join(", ")} ${S.cars.packs.length>1?"show their stock cars":"shows the stock car"} in game.</span><div class="btns">${carsBtn(false)}</div></div>`;
   h += (multi() ? '<div class="lline"></div>' : "") + '<div id="mmList"></div>' + (side && u.hidden_note ? `<div class="note" style="margin:14px 2px 0">${esc(u.hidden_note)}</div>` : "");
   el.innerHTML = h + (side ? `<div class="note" style="margin:10px 2px">These switches only change ${esc(lName())}: ${esc(mainName())}'s mods stay as they are. Switching a mod off deletes nothing. Switching on one that ${esc(lName())} doesn't have copies it from ${esc(mainName())}. New mods and updates go into ${esc(mainName())}'s library. To uninstall a mod, switch to ${esc(mainName())} at the top.</div>`
@@ -708,7 +708,7 @@ function renderRunners(){
   const unread = r ? r.runners.filter(x => x.unread).length : 0;
   let h = toolbar("Runner and fork news", "runners", r && r.checked, unread ? `<button data-act="runners-read-all">Mark all as read (${unread})</button>` : "");
   if(!r){ el.innerHTML = h + '<div class="empty">No check yet. Press Refresh.</div>'; return badges(); }
-  h += `<div class="note" style="margin:-4px 0 12px">Active builds with ${S.settings.min_testers||30}+ testers on PortWatch's community list (updated ${ago(r.portwatch_updated)}), plus larp-more-better. Lab score and FPS are PortWatch's results on ${esc(r.reference||"their reference PC")}; newest releases first.${(r.problems||[]).length?` <span class="bad">${esc(r.problems.join("; "))}</span>`:""}</div>`;
+  h += `<div class="note" style="margin:-4px 0 12px">Your launchers first, then every build with ${S.settings.min_testers||30}+ testers on PortWatch's list (updated ${r.portwatch_updated ? ago(r.portwatch_updated) : "never"}), newest releases first. Lab score and FPS are PortWatch's results on ${esc(r.reference||"their reference PC")}.${r.portwatch_updated && Date.now() - new Date(r.portwatch_updated) > 3*864e5 ? ' <span class="bad">PortWatch has not updated this list for days, so its scores may be out of date.</span>' : ""}${(r.problems||[]).length?` <span class="bad">${esc(r.problems.join("; "))}</span>`:""}</div>`;
   h += '<div class="cards">' + r.runners.map(x => {
     const rel = x.release || {};
     const st = [];
@@ -717,10 +717,11 @@ function renderRunners(){
     if(x.crashes != null) st.push(`<span class="stat"><b>${x.crashes}</b> crashes/h</span>`);
     if(x.works != null) st.push(`<span class="stat">works for <b>${Math.round(x.works*100)}%</b></span>`);
     if(x.testers != null) st.push(`<span class="stat"><b>${x.testers}</b> testers</span>`);
+    if(x.status === "retired") st.push('<span class="stat" title="PortWatch stopped collecting reports for it. New releases still show up here.">no longer rated</span>');
     return `<div class="card ${x.unread?"unread":""}">
       <div class="top"><span class="title"><a href="${esc(x.page)}">${esc(x.name)}</a></span>${x.yours?'<span class="tag mine">You use this</span>':""}${x.unread?'<span class="tag new">New release</span>':""}</div>
       ${rel.url ? `<div><a href="${esc(rel.url)}" data-act="runner-open" data-key="${esc(x.key)}">${esc(rel.title)}</a>${rel.prerelease?' <span class="tag src">pre-release</span>':""}<div class="meta">${fdate(rel.date)} · ${ago(rel.date)}</div></div>`
-                : `<div class="meta bad">${esc(x.error || "No releases.")}</div>`}
+                : `<div class="meta ${x.key.startsWith("portwatch:")?"":"bad"}">${esc(x.error || "No releases.")}</div>`}
       ${st.length ? `<div class="stats">${st.join("")}</div>` : ""}
       ${rel.notes ? `<details class="notes"><summary>Release notes</summary><pre>${esc(rel.notes)}</pre></details>` : ""}
     </div>`; }).join("") + "</div>";
@@ -1230,6 +1231,7 @@ async function poll(){
   for(const ev of p.events){
     if(ev.kind === "ach"){ S.ach = await call("ach") || S.ach; renderAch(); continue; }
     if(ev.kind === "cars"){ S.cars = await call("vodka_cars_status") || S.cars; setUpdates(await call("manager")); renderUpdates(); renderSettings(); continue; }
+    if(ev.kind === "compared"){ setUpdates(await call("manager")); renderUpdates(); continue; }   // the files the list didn't wait for (u.comparing)
     if(ev.kind === "warn" && /lost car support/.test(ev.msg)){ carsWarn(ev.msg); continue; }
     toast(ev.msg, ev.kind === "info" ? "info" : ev.kind, ev.kind === "info" ? 3000 : 9000);
     if((/Game (started|closed)/.test(ev.msg) || launchers().some(l => ev.msg.startsWith(l.name + " started") || ev.msg.startsWith(l.name + " closed")))){ S.ach = await call("ach") || S.ach; renderAch(); setUpdates(await call("manager")); renderUpdates(); }

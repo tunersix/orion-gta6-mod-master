@@ -85,12 +85,29 @@ class Api:
         self._busy = set()
         self._lock = threading.Lock()
         self._game = None
+        self._loaded, self._comparing = threading.Event(), False
 
     # ---- plumbing
     def _event(self, kind, msg):
         log("%s: %s" % (kind, msg))
         with self._lock:
             self._events.append({"kind": kind, "msg": msg, "time": T.now_iso()})
+
+    def _view(self):
+        """The list. It doesn't wait for many new files to be compared: that goes on in the background, then the page asks again."""
+        v = L.view()
+        if v.get("comparing"):
+            self._comparing = True
+            threading.Thread(target=self._compare, daemon=True).start()
+        return v
+
+    def _compare(self):
+        def after():
+            if self._comparing:
+                self._comparing = False
+                self._event("compared", "")
+        if "error" not in (self._job("compare", lambda p: L.warm(after)) or {}):
+            after()
 
     def _kerosene_previews(self):
         """After a car switch: Kerosene's spawner pictures follow the cars that are on (in the background)."""
@@ -208,14 +225,16 @@ class Api:
                 log("main launcher: %s" % back)
         except Exception:
             log(traceback.format_exc())
-        return {"updates": L.view(), "mods": T.mods_view(), "runners": T.runners_view(), "catalog": T.catalog_view(),
+        out = {"updates": self._view(), "mods": T.mods_view(), "runners": T.runners_view(), "catalog": T.catalog_view(),
                 "ach": T.ach_status(), "settings": T.public_settings(), "startup": os.path.exists(STARTUP_LNK),
                 "folders": T.paths_view(), "launchers": L.launchers_view(), "links": link_handler_state(), "version": T.VERSION,
                 "cars": T.vodka_cars_status(), "failed": T.failed_view(),
                 "paths": self._paths()}
+        self._loaded.set()
+        return out
 
     def refresh_updates(self):
-        return self._job("updates", lambda p: (T.check_updates(p), L.view())[1])
+        return self._job("updates", lambda p: (T.check_updates(p), self._view())[1])
 
     def refresh_mods(self):
         r = self._job("mods", lambda p: (T.find_mods(p), T.mods_view())[1])   # the view inside the job: its errors are logged too
@@ -246,11 +265,11 @@ class Api:
     def watch_add(self, link, name=""):
         r = T.watch_add(link, name)
         if r["ok"]:
-            r["updates"] = self._job("updates", lambda p: (T.check_updates(p), L.view())[1])
+            r["updates"] = self._job("updates", lambda p: (T.check_updates(p), self._view())[1])
         return r
 
     def manager(self):
-        return L.view()
+        return self._view()
 
     def mod_set(self, name, on):
         with self._lock:
@@ -261,7 +280,7 @@ class Api:
         log("mod %s %s%s: %s" % (name, "on" if on else "off", " in " + who.name if who else "", r["msg"]))
         if r["ok"] and not who:
             self._cars_changed()
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     # ---- launchers side by side (launchers.py): each has its own list, switches and presets
@@ -276,16 +295,16 @@ class Api:
                 return {"ok": False, "msg": "Wait for the update check to finish."}
         who = L.current() or (L.main() if main else None)
         if not who:
-            return {"ok": False, "msg": "This is the main launcher.", "updates": L.view()}
+            return {"ok": False, "msg": "This is the main launcher.", "updates": self._view()}
         r = self._job("launcher", lambda p: fn(who))
         r = r if "error" not in r else {"ok": False, "msg": r["error"]}
         log("%s %s: %s" % (who.name, what, r["msg"]))
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def launcher_use(self, lid):
         r = L.use(lid)
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         r["paths"] = self._paths()
         return r
 
@@ -306,7 +325,7 @@ class Api:
         r = self._job("launcher", lambda p: fn())
         r = r if "error" not in r else {"ok": False, "msg": r["error"]}
         log("%s: %s" % (what, r["msg"]))
-        return dict(r, updates=L.view(), launchers=L.launchers_view(), folders=T.paths_view(), paths=self._paths(), cars=T.vodka_cars_status())
+        return dict(r, updates=self._view(), launchers=L.launchers_view(), folders=T.paths_view(), paths=self._paths(), cars=T.vodka_cars_status())
 
     def launcher_main(self, lid, look=False):
         """Make a launcher the main one; look = only say what that would do."""
@@ -373,22 +392,22 @@ class Api:
         log("preset %s: %s" % (name, r["msg"]))
         if r.get("switched") and not who:
             self._cars_changed()
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def preset_save(self, name, overwrite=False):
         r = T.preset_save(name, overwrite=bool(overwrite), on=L.current())
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def preset_rename(self, old, new):
         r = T.preset_rename(old, new, L.current())
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def preset_delete(self, name):
         r = T.preset_delete(name, L.current())
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def car_choose(self, host, name=None):
@@ -399,7 +418,7 @@ class Api:
         log("car %s -> %s: %s" % (host, name or "stock", r["msg"]))
         if r["ok"]:
             self._cars_changed()
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def car_files_check(self):
@@ -420,14 +439,14 @@ class Api:
             return None
 
     def car_renders(self, name):
-        c = (L.view().get("cars") or {}).get(name) or {}
+        c = (self._view().get("cars") or {}).get(name) or {}
         if c.get("renders") and os.path.isdir(c["renders"]):
             os.startfile(c["renders"])
             return {"ok": True}
         return {"ok": False, "msg": "No renders folder for that car."}
 
     def open_folder(self, name):
-        for row in L.view()["rows"]:
+        for row in self._view()["rows"]:
             if row["name"] == name and row.get("folder") and os.path.isdir(row["folder"]):
                 os.startfile(row["folder"])
                 return {"ok": True}
@@ -516,7 +535,7 @@ class Api:
             T.failed_note(r, plan.get("name"), None, plan.get("source"), plan.get("src_path") or plan.get("file"), "install")
         if who and r.get("ok") and r.get("name"):
             r["msg"] = self._install_here(who.id, r["name"], r["name"] not in had, r["msg"])
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def _install_here(self, lid, name, new, msg):
@@ -537,7 +556,7 @@ class Api:
         if r.get("ok"):
             self._badge_textures()
             self._car_names()
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def loader_update(self):   # the vicerpf_mods loader (serves Two-Car Garages and the full-detail car packs)
@@ -545,18 +564,18 @@ class Api:
         if isinstance(r, dict) and "error" in r:
             r = {"ok": False, "msg": r["error"]}
         log("loader update: %s" % r.get("msg"))
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def loader_revert(self):
         r = T.loader_revert()
         log("loader undo: %s" % r["msg"])
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def watch_remove(self, name):
         r = T.watch_remove(name)
-        r["updates"] = L.view()
+        r["updates"] = self._view()
         return r
 
     def mods_read(self, keys=None):
@@ -621,11 +640,11 @@ class Api:
     def set_folder(self, key, value):
         r = T.set_path(key, value)
         log("folder %s: %s" % (key, "saved" if r["ok"] else "not saved"))
-        return dict(r, folders=T.paths_view(), paths=self._paths(), launchers=L.launchers_view(), updates=L.view())
+        return dict(r, folders=T.paths_view(), paths=self._paths(), launchers=L.launchers_view(), updates=self._view())
 
     def detect_folders(self):
         r = T.detect_apply()
-        return dict(r, folders=T.paths_view(), paths=self._paths(), launchers=L.launchers_view(), updates=L.view())
+        return dict(r, folders=T.paths_view(), paths=self._paths(), launchers=L.launchers_view(), updates=self._view())
 
     def browse_folder(self, key):
         """Windows' own folder (or file) picker, starting at what's set now."""
@@ -757,11 +776,9 @@ class Api:
             self._auto_fix("when the app started")
             if T.carnames_pending():
                 self._car_names()
-        time.sleep(3)   # the window first
-        try:
-            L.warm()
-        except Exception:
-            log(traceback.format_exc())
+        self._loaded.wait(120)   # the window first
+        time.sleep(3)
+        threading.Thread(target=self._compare, daemon=True).start()
         self._cars_check()
         n = 0
         while True:
