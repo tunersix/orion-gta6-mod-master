@@ -20,6 +20,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 sys.path.insert(0, ROOT)
 
+import self_update as SU  # noqa: E402
+SU.at_start()   # takes back an update of Orion that was cut off, and lets no second Orion start while its files are being swapped
 import gta6tools as T  # noqa: E402
 import launchers as L  # noqa: E402
 import webview  # noqa: E402
@@ -86,6 +88,7 @@ class Api:
         self._lock = threading.Lock()
         self._game = None
         self._loaded, self._comparing = threading.Event(), False
+        self._drawn = False   # has the page drawn itself once
 
     # ---- plumbing
     def _event(self, kind, msg):
@@ -178,10 +181,21 @@ class Api:
         self._badge_textures(force=True)
         return {"ok": True, "msg": "Rebuilding the badge textures in the background (about 30 s per store)..."}
 
+    def _wait(self):
+        """Why no mod can be switched right now (an answer for the page), or None."""
+        with self._lock:
+            why = "Orion is updating itself." if "orion" in self._busy else "Wait for the update check to finish." if "updates" in self._busy else ""
+        return {"ok": False, "msg": why} if why else None
+
     def _job(self, name, fn):
+        """One of each kind at a time. Orion's own update ("orion") runs alone: not beside another job, and none starts until it's done."""
         with self._lock:
             if name in self._busy:
                 return {"error": "Already running."}
+            if "orion" in self._busy:
+                return {"error": "Orion is updating itself."}
+            if name == "orion" and self._busy:
+                return {"error": "Orion is still busy (%s). Try again when that's done." % ", ".join(sorted(self._busy))}
             self._busy.add(name)
         try:
             return fn(lambda m: self._progress.__setitem__(name, m))
@@ -194,11 +208,17 @@ class Api:
                 self._progress.pop(name, None)
 
     def poll(self):
+        if not self._drawn:   # the page asks for the first time when it has drawn everything: this version works
+            self._drawn = True
+            try:
+                SU.opened()
+            except Exception:
+                log(traceback.format_exc())
         with self._lock:
             ev, self._events = self._events, []
             out = {"events": ev, "progress": dict(self._progress), "busy": sorted(self._busy),
                    "game": bool(self._game), "game_name": self._game_name(), "rate": dict(T.RATE)}
-        links = T.links_take()   # "Install with 6Mods" on gta6-mods.fr
+        links = [] if "orion" in out["busy"] else T.links_take()   # "Install with 6Mods" on gta6-mods.fr (during an update: for the next window)
         if links:
             out["links"] = links
             try:
@@ -216,6 +236,39 @@ class Api:
                 "tools": T.DATA, "backups": T.ACH_BACKUPS, "achievements": p.get("achievements_dir"),
                 "downloads": T.downloads_dir(), "mod_backups": T.expand("{mod_backups}", p), "americas": p.get("americas_exe")}
 
+    # ---- Orion itself: a newer version, and the way back (self_update.py does the work). The page shows every status it gets: its msg comes once
+    def orion_look(self, force=False):
+        return SU.look(bool(force))
+
+    def orion_skip(self, version):
+        r = SU.skip(version)
+        log("orion skip %s: %s" % (version, r["msg"]))
+        return dict(r, orion=SU.status())
+
+    def _orion_change(self, what, fn):
+        """When the files are ready, this window closes: a process of its own swaps them and opens Orion again."""
+        def job(p):
+            r = fn(lambda text, part=None: p(text if part is None else "%s %d%%" % (text, 100 * part)))
+            if r["ok"] and r["restart"] and webview.windows:   # (closed by hand meanwhile: nothing is swapped)
+                go = SU.restart()
+                if not go["ok"]:
+                    return dict(go, restart=False)
+                end = threading.Timer(3, os._exit, (0,))   # the swap waits for this process, and a page call left without its answer would keep it
+                end.daemon = True
+                end.start()
+                self.win_close()
+            return r
+        r = self._job("orion", job)
+        r = r if "error" not in r else {"ok": False, "msg": r["error"]}
+        log("%s: %s" % (what, r["msg"]))
+        return dict(r, orion=SU.status())
+
+    def orion_install(self):
+        return self._orion_change("orion update", SU.install)
+
+    def orion_back(self):
+        return self._orion_change("orion back", lambda p: SU.go_back())
+
     # ---- data
     def load(self):
         log("window loaded")
@@ -228,7 +281,7 @@ class Api:
         out = {"updates": self._view(), "mods": T.mods_view(), "runners": T.runners_view(), "catalog": T.catalog_view(),
                 "ach": T.ach_status(), "settings": T.public_settings(), "startup": os.path.exists(STARTUP_LNK),
                 "folders": T.paths_view(), "launchers": L.launchers_view(), "links": link_handler_state(), "version": T.VERSION,
-                "cars": T.vodka_cars_status(), "failed": T.failed_view(),
+                "cars": T.vodka_cars_status(), "failed": T.failed_view(), "orion": SU.status(),
                 "paths": self._paths()}
         self._loaded.set()
         return out
@@ -272,9 +325,9 @@ class Api:
         return self._view()
 
     def mod_set(self, name, on):
-        with self._lock:
-            if "updates" in self._busy:
-                return {"ok": False, "msg": "Wait for the update check to finish."}
+        wait = self._wait()
+        if wait:
+            return wait
         who = L.current()
         r = who.set(name, bool(on)) if who else T.mod_set(name, bool(on))
         log("mod %s %s%s: %s" % (name, "on" if on else "off", " in " + who.name if who else "", r["msg"]))
@@ -290,9 +343,9 @@ class Api:
 
     def _launcher_do(self, what, fn, main=False):
         """One change in the launcher being shown; for the main one only what works there too (main)."""
-        with self._lock:
-            if "updates" in self._busy:
-                return {"ok": False, "msg": "Wait for the update check to finish."}
+        wait = self._wait()
+        if wait:
+            return wait
         who = L.current() or (L.main() if main else None)
         if not who:
             return {"ok": False, "msg": "This is the main launcher.", "updates": self._view()}
@@ -319,9 +372,9 @@ class Api:
 
     # ---- Settings > Launchers: which one is the main one, and launchers Orion doesn't know by itself
     def _launchers_job(self, what, fn):
-        with self._lock:
-            if "updates" in self._busy:
-                return {"ok": False, "msg": "Wait for the update check to finish."}
+        wait = self._wait()
+        if wait:
+            return wait
         r = self._job("launcher", lambda p: fn())
         r = r if "error" not in r else {"ok": False, "msg": r["error"]}
         log("%s: %s" % (what, r["msg"]))
@@ -384,9 +437,9 @@ class Api:
 
     # ---- presets (named sets of which mods are on)
     def preset_apply(self, name):
-        with self._lock:
-            if "updates" in self._busy:
-                return {"ok": False, "msg": "Wait for the update check to finish."}
+        wait = self._wait()
+        if wait:
+            return wait
         who = L.current()
         r = T.preset_apply(name, who)
         log("preset %s: %s" % (name, r["msg"]))
@@ -411,9 +464,9 @@ class Api:
         return r
 
     def car_choose(self, host, name=None):
-        with self._lock:
-            if "updates" in self._busy:
-                return {"ok": False, "msg": "Wait for the update check to finish."}
+        wait = self._wait()
+        if wait:
+            return wait
         r = T.car_choose(host, name or None)
         log("car %s -> %s: %s" % (host, name or "stock", r["msg"]))
         if r["ok"]:
@@ -512,9 +565,9 @@ class Api:
         return T.failed_view()
 
     def install_apply(self, sid, name=None, force=False):
-        with self._lock:
-            if "updates" in self._busy:
-                return {"ok": False, "msg": "Wait for the update check to finish."}
+        wait = self._wait()
+        if wait:
+            return wait
         plan = T.load_json(os.path.join(T.INSTALLS, os.path.basename(sid or ""), "plan.json"), None) or {}
         who = L.current()
         if who and who.needs():   # (it would only go into the main launcher, which isn't the one on screen)
@@ -631,7 +684,7 @@ class Api:
         if key in T.SECRETS:   # tokens and keys: saved encrypted, never logged, never sent back to the page
             T.save_setting(key, value or "")
             return {"ok": True, "msg": "Saved." if value else "Removed.", "settings": T.public_settings()}
-        if key not in ("guard", "check_on_open", "min_testers", "check_hours", "runner_hours"):
+        if key not in ("guard", "check_on_open", "min_testers", "check_hours", "runner_hours", "self_update"):
             return {"ok": False, "msg": "unknown setting"}
         T.save_setting(key, value)
         return {"ok": True}
@@ -884,6 +937,11 @@ def main():
     if "--make-shortcut" in sys.argv:  # used by the setup to put a shortcut on the desktop (works while the app is open)
         desk = os.path.join(os.environ["USERPROFILE"], "Desktop", "Orion.lnk")
         print("ok" if make_shortcut(desk, "") else "failed")
+        return
+    if "--check" in sys.argv:   # self_update.py tries a new version this way before it goes in: everything loads, nothing opens
+        L.one_loader = lambda *a: False   # (nothing is written into a launcher's folder either)
+        Api().load()
+        print("Orion %s starts" % T.VERSION)
         return
     single_instance(quiet=bool(link))
     api = Api()

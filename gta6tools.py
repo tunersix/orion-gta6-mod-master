@@ -73,7 +73,7 @@ RUNNERS_CACHE = os.path.join(STATE, "runners.json")
 SEEN_RUNNERS = os.path.join(STATE, "seen-runners.json")
 SETTINGS = os.path.join(STATE, "settings.json")
 GOOD = os.path.join(STATE, "achievements-good.txt")
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 UA = "Orion/%s (mod update checker)" % VERSION   # generic: no personal contact details
 GTAHUB = "https://git.gtahub.st"
 GTA6FR = "https://gta6-mods.fr"  # a WordPress mod site: its REST list of mods, and each mod's page for the version
@@ -451,7 +451,7 @@ SECRETS = ("github_token", "virustotal_api_key", "malwarebazaar_auth_key")   # k
 
 def load_settings():
     s = {"guard": True, "check_on_open": True, "min_testers": 30, "ignore_bursts_until": 0,
-         "check_hours": 0.5, "runner_hours": 3, "sources": {}}
+         "check_hours": 0.5, "runner_hours": 3, "self_update": True, "sources": {}}
     s.update(load_json(SETTINGS, {}))
     s["sources"] = dict({k: True for k in SOURCES}, **(s.get("sources") or {}))
     return s
@@ -7484,6 +7484,10 @@ def main():
     if len(sys.argv) < 2 or sys.argv[1] not in cmds:
         print(__doc__)
         return
+    import self_update   # Orion's own update waits until this command has ended, and nothing starts while its files are being changed
+    why = self_update.command()
+    if why:
+        sys.exit(why)
     try:
         sys.stdout.reconfigure(errors="replace")
     except Exception:

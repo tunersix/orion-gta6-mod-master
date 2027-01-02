@@ -54,6 +54,22 @@ Only install mods from authors you trust.
 - **Restore car support** runs `git` and `cargo` on your local Vodka source, builds into Orion's own folder, puts
   the source back as it was, and keeps your previous `vodka.exe`.
 
+## Orion's own update
+
+Everything above is about mods. Orion's own update is the one download that Orion does start, so it has rules of its own (`self_update.py`).
+
+- **Where from**: only this project's releases on GitHub, over HTTPS, and only after you pressed Update now. Any other address is refused,
+  also at the end of a redirect. Your GitHub token, if you saved one, isn't used for it.
+- **What is checked**: the file's SHA-256 has to be the one GitHub names for it. Only files on the list in the zip (`orion-files.json`) are
+  used, each with its own SHA-256. A zip with names that point out of Orion's folder, with links, or with a list that names your own data is
+  refused.
+- **What is started**: the new version, first in a folder of its own to see whether it starts at all, then in place of the old one. If it
+  doesn't open there, the old files go back. If it names other Python packages than the old one, pip installs those first, from PyPI.
+- **What the checksum is good for**: it catches a download that broke off or was swapped on the way. It comes from the same GitHub project as
+  the file, so it can't help if somebody takes over the project: they could publish a bad version with a matching checksum, and it would run
+  with the rights of your Windows account, like Orion itself. The releases aren't signed. If that is too much trust, switch off Settings >
+  Orion > Look for new Orion versions, and read the changes before you update by hand.
+
 ## Reporting a vulnerability
 
 Please don't open a public issue for a security problem. Use GitHub's **private vulnerability reporting** on this

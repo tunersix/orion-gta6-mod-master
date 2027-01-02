@@ -153,6 +153,10 @@ input[type=password]{font:inherit;color:var(--text);background:#0f1115;border:1p
 .lseg .run{align-self:center;width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)} .lseg .spin{align-self:center;margin:0}
 .lname{color:var(--acc)} .lline{height:2px;border-radius:2px;background:var(--acc);margin:0 0 12px}
 #tab-updates.wait > :not(#lbar){animation:lwait .15s .15s both} @keyframes lwait{to{opacity:.4}}
+/* Orion itself: the line under the tabs, and a release's text */
+.oline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:7px 22px;background:var(--panel);border-bottom:1px solid var(--line)} .oline .grow{flex:1;min-width:260px;overflow-wrap:anywhere}
+.rel{max-height:52vh;overflow:auto;overflow-wrap:anywhere;padding-right:8px} .rel h4{margin:14px 0 4px;font-size:14px} .rel p{margin:6px 0} .rel ul{padding-left:20px;margin:6px 0}
+.rel code,.rel pre{font:12.5px/1.5 Consolas,monospace;background:#14171d;border-radius:4px} .rel code{padding:1px 4px} .rel pre{padding:8px 10px;white-space:pre-wrap}
 ::-webkit-scrollbar{width:11px} ::-webkit-scrollbar-thumb{background:#2a2f3a;border-radius:8px;border:3px solid var(--bg)}
 </style>
 </head>
@@ -175,6 +179,7 @@ input[type=password]{font:inherit;color:var(--text);background:#0f1115;border:1p
   <button data-tab="runners">Runner news<span class="badge" id="b-runners"></span></button>
   <button data-tab="settings">Settings</button>
 </nav>
+<div id="orionBar" role="status"></div>
 <main>
   <section id="tab-updates"></section>
   <section id="tab-mods"></section>
@@ -190,7 +195,7 @@ input[type=password]{font:inherit;color:var(--text);background:#0f1115;border:1p
   <button data-act="open-path" data-which="tools">Orion data folder</button>
 </footer>
 <div id="toasts"></div>
-<div class="modal" id="modal" onclick="if(event.target===this)this.classList.remove('on')"><div class="box"><div id="modalBody"></div><div class="btns" id="modalBtns" style="justify-content:flex-end"></div></div></div>
+<div class="modal" id="modal" onclick="if(event.target===this)closeModal()"><div class="box"><div id="modalBody"></div><div class="btns" id="modalBtns" style="justify-content:flex-end"></div></div></div>
 <div class="edge n" data-edge="n"></div><div class="edge s" data-edge="s"></div><div class="edge w" data-edge="w"></div><div class="edge e" data-edge="e"></div>
 <div class="edge nw" data-edge="nw"></div><div class="edge ne" data-edge="ne"></div><div class="edge sw" data-edge="sw"></div><div class="edge se" data-edge="se"></div>
 
@@ -214,7 +219,7 @@ let A = null;
 const S = {tab: localStorage.getItem("tab") || "updates", cat: "all", q: "", view: localStorage.getItem("view") || "new", keep: new Set(), onlyNew: false, showHidden: false,
            busy: [], progress: {}, instOpen: false, instBusy: false, plan: null, failed: null, mq: "", sort: localStorage.getItem("sort") || "recent", onlyUps: false, toggling: false, game: false, updates: null, mods: null, runners: null, ach: null, settings: {}, startup: false,
            catalog: null, folders: null, linkState: "off", paths: {}, rsrc: localStorage.getItem("rsrc") || "all", rkind: "", csub: "", cq: "", csort: localStorage.getItem("csort") || "updated", awaitDl: null, pollN: 0,
-           preset: "", carsShut: localStorage.getItem("carsShut") === "1"};
+           preset: "", carsShut: localStorage.getItem("carsShut") === "1", orion: null, jobs: [], calls: []};
 
 function ago(iso){
   if(!iso) return "never";
@@ -231,7 +236,9 @@ function toast(msg, kind="info", ms=5200){
   $("#toasts").appendChild(t); setTimeout(() => t.remove(), ms);
 }
 async function call(name, ...args){
+  S.calls.push(name);
   try { return await A[name](...args); } catch(e){ toast("Something went wrong: "+e, "bad"); return null; }
+  finally { S.calls.splice(S.calls.indexOf(name), 1); }
 }
 
 // ------------------------------------------------------------------ launchers: whose mods My mods shows (the switch at its top)
@@ -791,6 +798,7 @@ function renderSettings(){
       <div class="setting"><div class="txt"><b>Sites to check</b><div>A site that's off is skipped by Refresh, the new-mod search and update checks (its mods show "couldn't check"). Downloads you start yourself still work.</div>
         <div class="srcgrid" style="margin-top:8px">${Object.keys(labels).map(k => `<label class="note"><input type="checkbox" data-source="${esc(k)}" ${src[k] !== false ? "checked" : ""}> ${esc(labels[k])}</label>`).join("")}</div></div></div>
     </div>
+    ${orionPanel()}
     <div class="panel"><h3>Keys</h3><div class="note">Optional. Saved only on this PC, encrypted for your Windows account (state\\settings.json), never shown again and never written to a log. An environment variable with the same name (GITHUB_TOKEN, VIRUSTOTAL_API_KEY, MALWAREBAZAAR_AUTH_KEY) wins over a saved one.</div>
       ${keyRow("github_token", "GitHub token", "A fine-grained token with no permissions at all is enough: it raises GitHub's limit from 60 to 5,000 checks an hour.", s.github_token_env)}
       ${keyRow("virustotal_api_key", "VirusTotal API key", "The safety check then asks VirusTotal about each program file's SHA-256 (the file itself is never uploaded).")}
@@ -801,7 +809,7 @@ function renderSettings(){
     <div class="panel"><h3>Car packs: Vodka car support</h3><div class="note" id="carsState">Checking...</div>
       <div class="btns">${carsBtn(false)}</div></div>
     <div class="panel"><h3>About</h3><div class="note">Sources: GitHub, GTAHub (git.gtahub.st: one search per Refresh, plus release feeds), gta6-mods.fr (every mod per Refresh, and the version on each tracked mod's page), vicemods6.com (its sitemap per Refresh, and the version on each tracked mod's page), libertycity.net (its 40 newest GTA 6 files per Refresh; a mod on several sites shows once, with links to the others), runners' own Forgejo sites, and PortWatch's community list. Requests to each site are spaced out, and pages the sites keep programs off (vicemods6's /api/ and /files/, libertycity's /go/ links, anything behind a human check) are only ever opened in your browser. Nothing installs or updates on its own: only when you press Install or Update in My mods, after it shows you what goes where.<br>Orion is an unofficial fan tool, not affiliated with Rockstar Games, Take-Two or any mod site.</div></div>`;
-  carsState();
+  carsState(); orionLock();
   $("#set-guard").onchange = e => setSetting("guard", e.target.checked);
   $("#set-open").onchange = e => setSetting("check_on_open", e.target.checked);
   $("#set-startup").onchange = async e => { const r = await call("set_setting", "startup", e.target.checked); if(r){ toast(r.msg, r.ok?"good":"bad"); S.startup = r.ok ? e.target.checked : !e.target.checked; renderSettings(); } };
@@ -903,6 +911,7 @@ function showModal(body, btns){
   $("#modalBtns").innerHTML = btns || '<button class="primary" data-act="modal-close">Got it</button>';
   $("#modal").classList.add("on");
 }
+const closeModal = () => { if(!S.orionRun) $("#modal").classList.remove("on"); };   // (an update of Orion stays on screen until it's done)
 const carsLost = () => !!(S.cars && S.cars.vodka !== false && !S.cars.on && S.cars.packs.length);
 function carsWarn(msg){   // the popup when Orion sees a Vodka update that dropped car support
   showModal(`<h3 class="bad">Vodka lost car support</h3><p>${esc(msg)}</p>
@@ -922,6 +931,127 @@ async function carsState(){
 }
 async function setSetting(k, v){ await call("set_setting", k, v); S.settings[k] = v; renderAch(); toast("Saved.", "good", 1800); }
 
+// ------------------------------------------------------------------ Orion itself: a newer version of it, and the way back (self_update.py)
+const WAITS = {updates: "the update check", mods: "the search for new mods", runners: "the runner news check", install: "the download or install", launcher: "the launcher change", toggle: "the mod switch",
+               loader: "the loader update", vodka_cars: "the Vodka rebuild", compare: "the file comparison", "badge textures": "the badge textures", "kerosene previews": "Kerosene's previews"};
+const READS = /^(load|manager|failed|ach|car_thumb|vodka_cars_status|source_options|download_arrived|orion_\w+)$/;   // calls that change nothing
+function orionWait(){   // why Orion can't be updated right now: it restarts, so nothing else may be running
+  if(S.awaitDl) return `Orion is waiting for ${S.awaitDl.name} in Downloads. Finish that first, or stop waiting.`;
+  const j = S.busy.concat(S.jobs)[0] || (S.instBusy || (S.links || []).length ? "install" : S.toggling ? "toggle" : S.using || S.lBusy ? "launcher" : S.calls.find(c => !READS.test(c)));
+  return j ? `Wait for ${WAITS[j] || "what Orion is doing"} to finish.` : "";
+}
+function orionLock(){   // the buttons that end in a restart are off meanwhile, with the reason as their tooltip
+  const why = orionWait();
+  document.querySelectorAll('[data-act="o-ask"],[data-act="o-go"],[data-act="o-back"],[data-act="o-back-go"]').forEach(b => { b.disabled = !!why; b.title = why; });
+}
+function orionOut(){   // the version that is newer than this one, also when it was skipped
+  const o = S.orion, l = o && o.latest, n = v => v.split(".").reduce((a, x) => a * 1e4 + +x, 0);
+  return l && o.kind === "zip" && n(l.version) > n(o.version) ? l : null;
+}
+function orionBar(){   // the line under the tabs, on every tab
+  const o = S.orion, l = orionOut();
+  return (S.orionMsg ? `<div class="oline"><span class="grow">${esc(S.orionMsg)}</span><button class="small" data-act="o-ok">OK</button></div>` : "")
+    + (l && o.new && o.on && S.orionLater !== l.version ? `<div class="oline"><span class="grow"><b>Orion ${esc(l.version)} is out</b> <span class="note">(you have ${esc(o.version)})</span></span>
+      <button class="small ghost" data-act="o-news">What's new</button><button class="small primary" data-act="o-ask">Update now</button>
+      <button class="small ghost" data-act="o-later" title="Hides this until Orion starts again">Later</button><button class="small ghost" data-act="o-skip" title="Not offered again. The next version will be, and Settings &gt; Orion still has this one">Skip this version</button></div>` : "");
+}
+function orionPanel(){   // Settings > Orion
+  const o = S.orion, l = orionOut(); if(!o) return "";
+  const panel = h => `<div class="panel" id="orionPanel"><h3>Orion</h3>${h}</div>`;
+  if(o.kind !== "zip") return panel(`<div class="note">Orion ${esc(o.version)}: ${o.kind === "git" ? "this copy is a git clone and is updated with <b>git pull</b>." : "this is your own build and doesn't update itself."}</div>`);
+  return panel(`<div class="setting">${sw("set-orion", o.on)}<div class="txt"><b>Look for new Orion versions</b><div>Asks GitHub when Orion opens and while it stays open, at most every 6 hours, and says so under the tabs when a newer one is out. Nothing is downloaded until you press Update now.</div></div></div>
+    <div class="setting"><div class="txt"><b>You have Orion ${esc(o.version)}</b><div>${l ? `Orion ${esc(l.version)} is out${o.new ? "" : " (skipped)"}. ` : o.last ? "No newer one is out. " : ""}${o.last ? `Last looked ${ago(o.last * 1000)}.` : "Orion hasn't looked for a newer one yet."}</div>
+      ${S.orionErr ? `<div class="fmsg bad">${esc(S.orionErr)}</div>` : ""}
+      <div class="fpath"><button class="small" data-act="o-look" ${S.orionLooking ? "disabled" : ""}>${S.orionLooking ? '<span class="spin"></span>Looking' : "Check now"}</button>
+        ${l ? '<button class="small" data-act="o-news">What\'s new</button><button class="small primary" data-act="o-ask">Update now</button>' : ""}
+        ${o.back ? `<button class="small ghost" data-act="o-back">Go back to ${esc(o.back)}</button>` : ""}</div></div></div>`);
+}
+function renderOrion(){
+  $("#orionBar").innerHTML = orionBar();
+  const p = $("#orionPanel"); if(p) p.outerHTML = orionPanel();
+  orionLock();
+}
+function setOrion(o){
+  if(!o) return;
+  if(o.msg) S.orionMsg = o.msg;   // (it comes once, and stays until OK)
+  if(!o.error) S.orionErr = "";
+  S.orion = o; renderOrion();
+}
+// the background look: says nothing when it fails, and the mods' checks wait for its answer 5 seconds at most
+function orionLook(){
+  const o = S.orion; if(!o || o.kind !== "zip" || !o.on || S.orionRun) return;
+  return Promise.race([A.orion_look(false).then(setOrion), new Promise(r => setTimeout(r, 5000))]).catch(() => {});
+}
+// a release's text comes from the internet: each piece of it goes through esc(), and the only tags are the ones written here
+function relLine(t){
+  let h = "", at = 0;
+  for(const m of t.matchAll(/`([^`]+)`|\*\*(.+?)\*\*|!?\[([^\]]{1,300})\]\(([^\s)]{1,900})\)|https:\/\/[^\s<>"'`)\]]*[\w\/=#&%+~-]/g)){
+    const url = m[4] || (m[1] || m[2] ? "" : m[0]), x = m[1] ? `<code>${esc(m[1])}</code>` : m[2] ? `<b>${relLine(m[2])}</b>` : esc(m[3] || m[0]);
+    h += esc(t.slice(at, m.index)) + (url.startsWith("https://") ? `<a href="${esc(url)}" title="${esc(url)}">${x}</a>` : x);
+    at = m.index + m[0].length;
+  }
+  return h + esc(t.slice(at));
+}
+function relText(t){   // headings, lists, bold, code, links and paragraphs; everything else stays the text it is
+  t = String(t || "").slice(0, 20000);
+  let h = "", tag = ""; const cut = t.length === 20000;
+  const to = x => { if(tag !== x) h += (tag && `</${tag}>`) + (x && `<${x}>`); else if(x === "p") h += "<br>"; tag = x; };
+  for(const l of t.replace(/<!--[\s\S]*?-->/g, "").split(/\r\n?|\n/)){
+    const head = l.match(/^#{1,6}\s+(.+)/), li = l.match(/^\s*(?:[-*+]|(\d{1,3})[.)])\s+(.+)/);
+    if(/^\s*```/.test(l)) to(tag === "pre" ? "" : "pre");
+    else if(tag === "pre") h += esc(l) + "\n";
+    else if(!l.trim()){ if(tag === "p") to(""); }
+    else if(head){ to(""); h += `<h4>${relLine(head[1])}</h4>`; }
+    else if(li){ to(li[1] ? "ol" : "ul"); h += `<li${li[1] ? ` value="${li[1]}"` : ""}>${relLine(li[2])}`; }
+    else if(/^[uo]l$/.test(tag) && /^\s/.test(l)) h += "<br>" + relLine(l.trim());
+    else { to("p"); h += relLine(l); }
+  }
+  to(""); return h + (cut ? '<p class="note">The rest is on its page.</p>' : "");
+}
+const orionSize = l => l.size ? (l.size < 1e6 ? Math.ceil(l.size / 1000) + " KB" : (l.size / 1e6).toFixed(1) + " MB") : "";
+const orionPage = l => /^https:\/\//.test(l.url || "") ? `<a href="${esc(l.url)}" style="margin-right:auto;align-self:center">Open its page</a>` : "";
+function orionAsk(back){   // what is going to happen, before it does
+  const o = S.orion, l = orionOut(), cancel = '<button class="ghost" data-act="modal-close">Cancel</button>';
+  if(back) showModal(`<h3>Go back to Orion ${esc(o.back)}?</h3><p>Orion closes, puts back its files of ${esc(o.back)} from the backup and opens again. Your mod list and settings stay as they are. Orion ${esc(o.version)} isn't offered again then, the next version is.</p>`, cancel + '<button class="primary" data-act="o-back-go">Go back</button>');
+  else if(l) showModal(`<h3>Update Orion to ${esc(l.version)}?</h3><p>Orion downloads it from GitHub${l.size ? ` (${orionSize(l)})` : ""}, checks it and tries whether it starts here. If it needs other Python packages than this version, they are installed too.</p>
+    <p>Then Orion closes, makes a backup of the version you have, and opens again as ${esc(l.version)}. Your mod list and settings stay as they are. If the new version doesn't open, the old one is put back.</p>`, cancel + '<button class="primary" data-act="o-go">Update now</button>');
+  orionLock();
+}
+function orionHold(on){   // nothing else can be pressed while Orion changes itself (the window's own buttons can)
+  S.orionRun = on;
+  document.querySelectorAll("nav, main, footer, #orionBar, #americasBtn").forEach(el => el.inert = on);
+}
+async function orionGo(fn){
+  const back = fn === "orion_back", l = orionOut(), why = orionWait();
+  if(why) return toast(why, "warn");
+  if(!back && !l) return closeModal();
+  closeSrc(); orionHold(true);
+  showModal(`<h3>${back ? `Going back to Orion ${esc(S.orion.back)}` : `Updating Orion to ${esc(l.version)}`}</h3><p><span class="spin"></span><span id="prog-orion">${back ? "Checking the backup, and whether it starts here..." : "Starting..."}</span></p>
+    <p class="note">Nothing else can be started until this is done. Then Orion closes and opens again by itself.</p>`, "<span></span>");
+  const r = await call(fn) || {ok: false, msg: "Something went wrong."};
+  if(r.ok && r.restart) return;   // this window is closing
+  orionHold(false); setOrion(r.orion);
+  showModal(`<h3>You still have Orion ${esc(S.orion.version)}</h3><div class="rel"><p>${relLine(r.msg)}</p></div>`, (!back && !r.ok ? orionPage(l) : "") + '<button class="primary" data-act="modal-close">Close</button>');
+}
+async function orionAct(what){
+  const l = orionOut();
+  switch(what){
+    case "o-ok": S.orionMsg = ""; return renderOrion();
+    case "o-later": S.orionLater = l.version; return renderOrion();
+    case "o-skip": { const r = await call("orion_skip", l.version); if(r){ toast(r.msg, r.ok ? "good" : "bad", 7000); setOrion(r.orion); } return; }
+    case "o-news": showModal(`<h3>What's new in Orion ${esc(l.version)}</h3><div class="meta">${esc([fdate(l.date), orionSize(l)].filter(Boolean).join(" · "))}</div><div class="rel">${relText(l.notes) || "<p>Orion doesn't have the text of this version. It's on its page.</p>"}</div>`,
+      orionPage(l) + '<button class="ghost" data-act="modal-close">Close</button><button class="primary" data-act="o-ask">Update now</button>'); return orionLock();
+    case "o-ask": case "o-back": return orionAsk(what === "o-back");
+    case "o-go": case "o-back-go": return orionGo(what === "o-go" ? "orion_install" : "orion_back");
+    case "o-look": {
+      S.orionLooking = true; S.orionErr = ""; renderOrion();
+      const r = await call("orion_look", true);
+      S.orionLooking = false; if(r) S.orionErr = r.error;
+      return r ? setOrion(r) : renderOrion();
+    }
+  }
+}
+
 // ------------------------------------------------------------------ badges, header, footer
 function badges(){
   const ups = S.updates ? rowsNow().filter(r => r.cls === "up" && (r.group === "on" || r.group === "app")).length : 0;
@@ -933,6 +1063,7 @@ function badges(){
   if(carsLost()) parts.push((isSide() ? mainName() + " " : "") + "car support lost");
   if(ups) parts.push(ups+" update"+(ups>1?"s":"")); if(mods) parts.push(mods+" new gameplay mod"+(mods>1?"s":"")); if(run) parts.push(run+" runner release"+(run>1?"s":""));
   $("#sub").textContent = parts.length ? parts.join(" · ") : "All caught up";
+  orionLock();
 }
 function setGame(on, name){   // name: which launcher's game is running ("" when closed)
   const was = S.game, wasN = S.gameName; S.game = on; S.gameName = name; if((was !== on || wasN !== name) && S.updates) setTimeout(() => { renderModRows(); renderLaunch(); }, 0); $("#gamePill").classList.toggle("on", on); $("#gameTxt").textContent = on ? (name || "Game") + " running" : "Game closed";
@@ -940,7 +1071,7 @@ function setGame(on, name){   // name: which launcher's game is running ("" when
 
 // ------------------------------------------------------------------ actions
 async function refresh(job, auto){
-  if(S.busy.includes(job)) return;
+  if(S.busy.includes(job) || S.orionRun) return;
   S.busy.push(job); rerender(job);
   const fn = {updates:"refresh_updates", mods:"refresh_mods", runners:"refresh_runners"}[job];
   const r = await call(fn);
@@ -1098,7 +1229,8 @@ async function act(b){
       if(r){ toast(r.msg, r.ok?"good":"bad", 7000); S.ach = r.status; } return renderAch();
     }
     case "cars-info": return showModal(CARS_INFO);
-    case "modal-close": $("#modal").classList.remove("on"); return;
+    case "modal-close": return closeModal();
+    case "o-ok": case "o-later": case "o-skip": case "o-news": case "o-ask": case "o-go": case "o-look": case "o-back": case "o-back-go": return orionAct(d.act);
     case "cars-restore": {
       $("#modal").classList.remove("on");
       if(!confirm("Rebuild Vodka with car support and swap it in? It takes about 10 minutes; keep the game closed. Your current vodka.exe is backed up first.")) return;
@@ -1204,6 +1336,7 @@ document.addEventListener("change", e => {
   if(e.target.id === "mmSort"){ S.sort = e.target.value; localStorage.setItem("sort", S.sort); renderModRows(); }
   if(e.target.id === "mmUps"){ S.onlyUps = e.target.checked; renderModRows(); }
   if(e.target.id === "mmPreset"){ S.preset = e.target.value; renderUpdates(); }
+  if(e.target.id === "set-orion"){ S.orion.on = e.target.checked; setSetting("self_update", S.orion.on).then(() => { $("#orionBar").innerHTML = orionBar(); orionLock(); }); }
   if(e.target.dataset && e.target.dataset.folder !== undefined){ saveFolder(e.target.dataset.folder, e.target.value.trim()); return; }
   if(e.target.dataset && e.target.dataset.source){ call("set_setting", "sources", {[e.target.dataset.source]: e.target.checked}).then(r => { if(r && r.settings){ S.settings = r.settings; toast("Saved.", "good", 1800); } }); return; }
   if(e.target.dataset && e.target.dataset.carpick !== undefined){ chooseCar(e.target.dataset.carpick, e.target.value); return; }
@@ -1212,7 +1345,7 @@ document.addEventListener("change", e => {
 document.addEventListener("keydown", e => {
   if(e.key === "F5"){ e.preventDefault(); if(JOB_TABS[S.tab]) refresh(JOB_TABS[S.tab]); else if(S.tab === "ach") act({dataset:{act:"ach-refresh"}}); }
   if(e.key === "f" && e.ctrlKey && (S.tab === "mods" || S.tab === "updates")){ e.preventDefault(); const q = $(S.tab === "mods" ? "#modQ" : "#mmQ"); if(q) q.focus(); }
-  if(e.key === "Escape") $("#modal").classList.remove("on");
+  if(e.key === "Escape") closeModal();
   if(e.key === "Enter" && e.target.id === "presetName"){ const b = $("#modalBtns .primary"); if(b) act(b); }
   if(e.key === "Enter" && e.target.id === "instLink"){ const b = $('[data-act="inst-link"]'); if(b && !b.disabled) act(b); }
   if(e.key === "Enter" && (e.target.id === "watchLink" || e.target.id === "watchName")){ const b = $('[data-act="watch"]'); if(b && !b.disabled) act(b); }
@@ -1237,7 +1370,8 @@ function updatesToAnnounce(rows, u){
 async function poll(){
   const p = await A.poll().catch(() => null); if(!p) return;
   setGame(p.game, p.game_name);
-  S.progress = p.progress;
+  S.progress = p.progress; S.jobs = p.busy.filter(j => j !== "orion"); orionLock();
+  const po = $("#prog-orion"); if(po && p.progress.orion) po.textContent = p.progress.orion;
   for(const job of Object.keys(JOB_TABS)){ const el = $("#prog-"+job); if(el) el.textContent = p.progress[job] || ""; const w = $("#when-"+job); if(w && S[job]) w.textContent = "Checked "+ago(S[job].checked); }
   for(const ev of p.events){
     if(ev.kind === "ach"){ S.ach = await call("ach") || S.ach; renderAch(); continue; }
@@ -1277,7 +1411,7 @@ async function init(){
   Object.assign(S, {updates: d.updates, mods: d.mods, runners: d.runners, ach: d.ach, settings: d.settings, startup: d.startup, catalog: d.catalog, cars: d.cars,
                     folders: d.folders, launchers: d.launchers, linkState: d.links, paths: d.paths || {}, version: d.version, failed: d.failed || []});
   $("#americasBtn").style.display = S.paths.americas ? "" : "none";
-  setGame(d.ach && d.ach.game_running);
+  setGame(d.ach && d.ach.game_running); setOrion(d.orion);
   if(S.folders && S.folders.first_run) S.tab = "settings";   // first run: set the folders up first
   showTab(S.tab); renderUpdates(); renderMods(); renderRunners(); renderAch(); renderSettings();
   setInterval(poll, 1500); poll();
@@ -1286,7 +1420,8 @@ async function init(){
   setInterval(() => autoCheck(false), 5 * 60000);
 }
 // Updates and new mods on open and while open, at most once per Settings' interval (GitHub's hourly limit)
-function autoCheck(opening){
+async function autoCheck(opening){
+  await orionLook();   // first: GitHub answers 60 times an hour, and the mods can use that up
   const s = S.settings, h = Math.max(0.25, s.check_hours || 0.5), rh = Math.max(0.25, s.runner_hours || 3);
   if(!s.check_on_open){ if(opening && !S.mods) refresh("mods", true); return; }   // the very first search only
   if(hoursOld(S.updates && S.updates.checked) > h) refresh("updates", true);

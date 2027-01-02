@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.1 (2027-01-01)
+
+- Orion updates itself from this project's releases. It looks when it opens and while it stays open, at most every 6 hours, shows what's new,
+  and downloads nothing until you press Update now. Switch it off in Settings > Orion > Look for new Orion versions. From 1.3.0 and older, this
+  version has to be downloaded once by hand.
+- Before anything is replaced, the download has to match the checksum GitHub names for it and the release's own list of files
+  (`orion-files.json` in the zip), and the new version has to start in a folder of its own.
+- The program files are swapped while Orion is closed. If the new version doesn't open, the old files come back and Orion says so. Your own
+  data isn't part of it. Program files you changed yourself are kept in the backup.
+- Settings > Orion > Go back to the version before puts that one in again, from the backup. A new version can be skipped.
+- The update also works on PCs where Windows still has an old certificate: Windows' own `curl.exe` takes over there, and it checks
+  certificates too.
+- A git clone is left alone: it's updated with `git pull`.
+- `release/make_release.py` packs a release: the same commit gives the same bytes on every PC. The release job runs the new test first and
+  publishes nothing when it fails.
+- `tests/self_update_test.py`: checks for all of this on made-up folders, with a pretend GitHub on your own PC.
+
 ## 1.3.0 (2027-01-01)
 
 - CNF is a launcher Orion knows. It's found in `%LOCALAPPDATA%\cnf\bin` or in Americas Launcher's `runners` folder (an unpacked

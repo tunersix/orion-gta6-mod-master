@@ -98,6 +98,24 @@ then set anything it missed with **Browse**. Each folder shows a plain check ("l
 To get a desktop shortcut: `pyw -3 app\Orion.pyw --make-shortcut`. Settings can also make Orion start with Windows
 (minimized to the taskbar) and register the "Install with 6Mods" links.
 
+### Updates
+
+When a new version of Orion is out, a line under the tabs says so, with **What's new**, **Update now**, **Later** and **Skip this version**.
+Nothing is downloaded before you press Update now. Then Orion downloads `Orion-<version>.zip` from this project's Releases, checks it, tries
+whether it starts, closes, swaps its program files and opens again. If the new version's window doesn't open, the old files come back and
+Orion says so. Your mods, your mod list, your settings and your backups aren't touched. Program files you changed yourself are replaced too:
+your version is kept in `state\self-update\before-<new version>`, and Orion says which ones.
+
+- **What it asks**: GitHub, for the newest release of this project, when Orion opens and while it stays open, at most every 6 hours (10
+  minutes after a try that failed). GitHub sees your IP address, as any website does, and gets the name `Orion`. Nothing about you, your PC,
+  your folders or your mods is sent, not even the version you have. If a new version needs other Python packages, pip fetches them, as it did
+  when you installed Orion.
+- **Switch it off**: Settings > Orion > **Look for new Orion versions**. **Check now** beside it still works.
+- **Go back**: Settings > Orion > **Go back to** the version before puts that one in again, from the backup. The version you left isn't
+  offered again, the next one is. The same goes for a version that Orion itself took back.
+- **With git**: a clone doesn't look for new versions and doesn't update itself. Use `git pull`.
+- **Version 1.3.0 and older can't do this**: download 1.3.1 once by hand.
+
 ### Command line
 
 Everything also works without the window:
@@ -150,7 +168,7 @@ Settings also has the update-check interval, a switch per site, and the minimum 
 
 ## Safety model
 
-See [SECURITY.md](SECURITY.md). In short: Orion never runs anything from a download; every install is shown to you
+See [SECURITY.md](SECURITY.md). In short: Orion never runs anything from a mod's download; every install is shown to you
 first; Microsoft Defender scans every download and what it unpacks to; program files are inspected for things a
 game mod has no reason to do (internet access, starting programs, autostart entries, reading browser data,
 injecting into other programs, packing); and every change is reversible from backups.
