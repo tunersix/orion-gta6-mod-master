@@ -1,0 +1,33 @@
+# Pushing a tag like cnf-starter-2.0.0 makes the release page of the CNF mod starter. It is never marked as "latest": that one is always Orion itself.
+# What goes up is starter/release/CNF-starter-<version>.zip, the very file that was tried in the game. The second job builds the same source again on
+# GitHub's own machine and says whether the files come out the same.
+name: CNF starter
+on:
+  push:
+    tags: ["cnf-starter-*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the file against its source
+        run: python3 -I starter/check_zip.py "starter/release/CNF-starter-${TAG#cnf-starter-}.zip" "${TAG#cnf-starter-}"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" "starter/release/CNF-starter-${TAG#cnf-starter-}.zip" --verify-tag --latest=false --title "CNF mod starter ${TAG#cnf-starter-}" --notes-file "docs/releases/$TAG.md"
+  same:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it here
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          python -I starter\make_package.py --to built
+      - name: Compare
+        run: python -I starter/check_zip.py --same built starter/release

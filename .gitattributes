@@ -1,3 +1,7 @@
 # keep the Vodka patch byte-exact (git apply needs its line endings)
 *.patch text eol=lf
 *.cmd text eol=crlf
+# the source and the release file of the CNF mod starter stay out of Orion's own zip
+/starter export-ignore
+/docs/releases/cnf-starter-*.md export-ignore
+*.zip binary

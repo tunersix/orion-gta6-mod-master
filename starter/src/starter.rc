@@ -1,0 +1,26 @@
+#include <winver.h>
+#include "version.h"
+1 VERSIONINFO
+FILEVERSION STARTER_NUMBERS
+PRODUCTVERSION STARTER_NUMBERS
+FILETYPE VFT_DLL
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "The Orion contributors"
+      VALUE "FileDescription", "Mod starter for CNF 2.0 (passes all calls on to Windows' wevtapi.dll)"
+      VALUE "FileVersion", STARTER_VERSION
+      VALUE "InternalName", "cnf-starter"
+      VALUE "LegalCopyright", "MIT license"
+      VALUE "OriginalFilename", "wevtapi.dll"
+      VALUE "ProductName", "CNF mod starter"
+      VALUE "ProductVersion", STARTER_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

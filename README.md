@@ -166,6 +166,11 @@ Optional keys (Settings > Keys, or environment variables of the same name):
 
 Settings also has the update-check interval, a switch per site, and the minimum PortWatch testers for runner news.
 
+## CNF mod starter
+
+CNF 2.0 starts no mods by itself. The **CNF mod starter** does that, with or without Orion, and next to CNF's DLC pack:
+[download CNF-starter-2.0.0.zip](https://github.com/tunersix/orion-gta6-mod-master/releases/tag/cnf-starter-2.0.0). Its source is in [`starter`](starter).
+
 ## Safety model
 
 See [SECURITY.md](SECURITY.md). In short: Orion never runs anything from a mod's download; every install is shown to you

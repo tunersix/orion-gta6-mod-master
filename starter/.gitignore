@@ -1,0 +1,11 @@
+# results, and what must never be published (pieces of CNF, Microsoft's files)
+/out/
+/out-obj/
+/dist/
+/storage-test/obj/
+/storage-test/run/
+/test/mods/
+/test/work/
+__pycache__/
+# the finished package itself belongs here (Orion's own list leaves out every zip)
+!/release/CNF-starter-*.zip
