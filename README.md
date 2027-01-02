@@ -38,12 +38,15 @@ when they update, installs new ones after a safety check, and switches them on a
 - **Several launchers**: with Tequila, Darner or CNF next to your main runner, a switch at the top of My mods shows each one's
   own mods, on/off switches and presets. Copy a mod from the main runner with one click; the main one is never changed by
   the others' switches.
-- **CNF** starts no mods by itself: they need a mod loader beside `cnf.exe`, such as
-  [cnf-loader](https://github.com/scarlettdoppler/cnf-loader) (a project of its own, not part of Orion). Until one is there, Orion says
-  so and puts nothing into CNF. With it, mods are switched, copied and installed as in the other launchers, mods known to fail in
-  CNF carry a note, and Copy never replaces a build of a mod made for CNF with the usual one, or the other way round. VISE alone
-  starts its plugins and scripts in CNF, but nothing in the mods folder: Orion says which mods that leaves out. cnf-loader and CNF's
-  DLC pack are both files called `avrt.dll`, and only one can be there: Orion tells them apart and never touches either.
+- **CNF** starts no mods by itself. **Set up mods for CNF**, at the top of My mods, changes that with one press: Orion gets
+  [cnf-loader](https://github.com/scarlettdoppler/cnf-loader) and [VISE](https://github.com/letilav0/VISE) (projects of their own, not
+  part of Orion) from GitHub, checks them and puts them in CNF's folder. **Add Kerosene** there does the same for
+  [Kerosene](https://github.com/ACDevkit/Kerosene), the mod menu, with the ViceHook it needs. The same place updates all of it and takes
+  it out again. From then on mods are installed, switched and copied as in the other launchers. Each mod shows what cnf-loader's page
+  says about it in CNF, and Copy never replaces a build of a mod made for CNF with the usual one, or the other way round.
+- **CNF's DLC pack** is a file called `avrt.dll`, and so is cnf-loader: only one of them can be there. With the DLC pack in, Orion asks.
+  Either cnf-loader goes in and the pack goes to your Backups folder, or the pack stays: Orion's own **CNF mod starter** starts the mods
+  under another file name. Kerosene comes with that one, too, because cnf-loader's page says to switch VISE off for Kerosene.
 - **Your choice of main launcher** (Settings > Launchers): new mods and updates go into the main one. Changing it keeps
   every mod on or off as it is in each launcher and leaves the old one's folder alone, and it can be taken back. A
   launcher Orion doesn't know can be added there: pick its program and say where it keeps its mods.
@@ -102,9 +105,10 @@ To get a desktop shortcut: `pyw -3 app\Orion.pyw --make-shortcut`. Settings can 
 
 When a new version of Orion is out, a line under the tabs says so, with **What's new**, **Update now**, **Later** and **Skip this version**.
 Nothing is downloaded before you press Update now. Then Orion downloads `Orion-<version>.zip` from this project's Releases, checks it, tries
-whether it starts, closes, swaps its program files and opens again. If the new version's window doesn't open, the old files come back and
-Orion says so. Your mods, your mod list, your settings and your backups aren't touched. Program files you changed yourself are replaced too:
-your version is kept in `state\self-update\before-<new version>`, and Orion says which ones.
+whether it starts, closes, swaps its program files and opens again. A small window says so meanwhile. If the new version's window doesn't open,
+or the new version crashes within a minute, the old files come back and Orion says so. Your mods, your mod list, your settings and your backups
+aren't touched. Program files you changed yourself are replaced too: your version is kept in `state\self-update\before-<new version>`, and Orion
+says which ones. Of these backups the newest two stay, and every one with something of yours in it.
 
 - **What it asks**: GitHub, for the newest release of this project, when Orion opens and while it stays open, at most every 6 hours (10
   minutes after a try that failed). GitHub sees your IP address, as any website does, and gets the name `Orion`. Nothing about you, your PC,
@@ -114,7 +118,7 @@ your version is kept in `state\self-update\before-<new version>`, and Orion says
 - **Go back**: Settings > Orion > **Go back to** the version before puts that one in again, from the backup. The version you left isn't
   offered again, the next one is. The same goes for a version that Orion itself took back.
 - **With git**: a clone doesn't look for new versions and doesn't update itself. Use `git pull`.
-- **Version 1.3.0 and older can't do this**: download 1.3.1 once by hand.
+- **Version 1.3.0 and older can't do this**: download the newest version once by hand.
 
 ### Command line
 

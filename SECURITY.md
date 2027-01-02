@@ -50,13 +50,22 @@ Only install mods from authors you trust.
   flow, gta6-mods.fr and its own file storage (one fixed host, only as the end of a redirect), and are capped at 1 GB.
 - **The vicerpf_mods loader**, only when you press Update loader: the DLL from its GitHub release has to match the
   release's SHA-256 and pass the safety check, and the old one is kept.
+- **What starts the mods in CNF** (`cnf_setup.py`), only when you press a button for it: cnf-loader, VISE and Kerosene from the newest
+  releases of those projects, and Orion's own CNF mod starter from this one. Each download has to have the SHA-256 that GitHub names for it
+  (or, for our own starter, the one written down in Orion) and the one on the project's own list. Then the safety check above looks at it:
+  *danger* stops the press, and a reason for *caution* is named in the result. They go into CNF's folder together or not at all, with CNF
+  closed. What was there is copied into your backups folder first, and "Take it out again" puts it back. Kerosene's own updater scripts
+  are left out. All of them run inside CNF with your rights, as every mod does. As with Orion's own update (see below), the checksum
+  can't help if somebody takes over a project.
+- **The list of mods that work in CNF** is read from cnf-loader's page on GitHub, at most once a day. Only its text is used.
 - **Vodka's `cache\dstorage`** is renamed when read-time patch mods change; one older copy is kept, older ones are deleted.
 - **Restore car support** runs `git` and `cargo` on your local Vodka source, builds into Orion's own folder, puts
   the source back as it was, and keeps your previous `vodka.exe`.
 
 ## Orion's own update
 
-Everything above is about mods. Orion's own update is the one download that Orion does start, so it has rules of its own (`self_update.py`).
+Everything above is about mods and what starts them. Orion's own update is the one download that Orion does start, so it has rules of its own
+(`self_update.py`).
 
 - **Where from**: only this project's releases on GitHub, over HTTPS, and only after you pressed Update now. Any other address is refused,
   also at the end of a redirect. Your GitHub token, if you saved one, isn't used for it.

@@ -73,7 +73,7 @@ RUNNERS_CACHE = os.path.join(STATE, "runners.json")
 SEEN_RUNNERS = os.path.join(STATE, "seen-runners.json")
 SETTINGS = os.path.join(STATE, "settings.json")
 GOOD = os.path.join(STATE, "achievements-good.txt")
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 UA = "Orion/%s (mod update checker)" % VERSION   # generic: no personal contact details
 GTAHUB = "https://git.gtahub.st"
 GTA6FR = "https://gta6-mods.fr"  # a WordPress mod site: its REST list of mods, and each mod's page for the version
@@ -1570,7 +1570,12 @@ def installed_version(spec, paths):
         a = CNF.avrt(os.path.join(home, "avrt.dll")) if home else None
         if not a or a[0] != "cnf-loader":
             return None, "not installed", ""
-        return (a[1], a[1], "") if a[1] else (None, "?", "its avrt.dll is from no release Orion knows (the newest one it knows is %s)" % max(CNF.LOADERS.values(), key=nums))
+        known, v = max(CNF.LOADERS.values(), key=nums), a[1]
+        if not v:   # (a release after the newest one on that list: does Windows find a version in the file?)
+            v = file_version(os.path.join(home, "avrt.dll"))
+            v = v if nums(v) > nums(known) else ""
+        return (v, v, "") if v else (None, "newer than %s or unknown" % known, "Orion knows the avrt.dll of cnf-loader's releases up to %s. This one is none of them, "
+                                     "and doesn't name its version." % known)
     if kind == "vcs_set":  # Vice City Studio's installed set: how many mods, by name
         ms = vcs_mods(paths)
         if not ms and not vcs_active(paths):
@@ -1797,17 +1802,18 @@ def _row(m, paths, remote, bare, need):
         said.append("switched off by cnf-loader's own manager")
         row.update(can_install=False, can_uninstall=False)
     if bare and state and not m.get("app"):
-        said += CNF.warn(main_home(paths), m["name"], mod_files(m, paths), inst_v)
+        if not m.get("cnf_setup"):   # (not for VISE and Kerosene, which cnf_setup.py put there: see its own words at the top of My mods)
+            said += CNF.warn(main_home(paths), m["name"], mod_files(m, paths), inst_v, page=repo_page(m.get("source") or {}))
         left = CNF.left_out(main_home(paths), _places(m, paths)) if state == "on" else []
         if left or state == "on" and need:
             row.update(status="not started by %s" % main_name(paths), cls="watch")
-        said += left + ([_partly_off(m, paths)] if state == "mixed" else [])
+        said = left + said + ([_partly_off(m, paths)] if state == "mixed" else [])
     if state == "on":
         status, say = viper_says(m, paths)
         said.append(say)
         if status and row["cls"] != "up":
             row.update(status=status, cls="watch")
-    row["note"] = "; ".join([x for x in [row["note"]] if x] + [x for x in said if x and x not in row["note"]])
+    row["note"] = "; ".join([x for x in [row["note"]] if x] + [x for x in said if x and x not in row["note"]]).replace(".; ", ". ")
     if state != "on" and not m.get("app") and not works_in(m, main_id(paths)):   # made for another launcher: no switch and no Download here
         row["own"] = {k: row[k] for k in ("status", "cls", "note", "can_install")}   # (what a launcher it's for shows)
         row.update(only=True, status="not for %s" % main_name(paths), cls="watch", note=_not_here(m, paths), group="other",
@@ -2432,7 +2438,8 @@ def mod_set(name, on):
         extra += dstorage_sync(paths, why="%s %s" % (name, want))
     if bare:
         fs, ver, home = mod_files(m, paths), installed_version(m.get("installed") or {}, paths)[0], main_home(paths)
-        extra += CNF.empty_cache(fs) + ("".join(" " + x for x in CNF.warn(home, name, fs, ver) + CNF.left_out(home, _places(m, paths))) if on else CNF.garage(fs))
+        known = CNF.warn(home, name, fs, ver, page=repo_page(m.get("source") or {})) + CNF.left_out(home, _places(m, paths)) if on and not m.get("cnf_setup") else []
+        extra += CNF.empty_cache(fs) + ("" if on else CNF.garage(fs)) + "".join(" " + x for x in known)
     say = viper_says(m, paths)[1] if on else ""
     extra += " " + say if say else ""
     return {"ok": True, "msg": "%s is %s. It takes effect next time the game starts.%s" % (name, want, extra)}
@@ -2719,10 +2726,9 @@ def watch_add(link, name=""):
         if src.get("github", "").lower() == LOADER_REPO.lower():  # the vicerpf_mods loader: Orion can update it in place
             entry = dict(_loader_new_entry(), source=src)
             name = entry["name"]
-        elif src.get("github", "").lower() == CNF.REPO:  # a part of CNF, not a mod: no switch, and its own manager updates it
+        elif src.get("github", "").lower() == CNF.REPO:  # a part of CNF, not a mod: no switch, and cnf_setup.py updates it
             name = "cnf-loader (starts the mods in CNF)"
-            entry.update(name=name, app=True, installed={"type": "cnf_loader"}, how_to_update="Its own manager (cnf-mods.exe) updates it. "
-                         "By hand: close CNF and put the release's avrt.dll beside cnf.exe.")
+            entry.update(name=name, app=True, installed={"type": "cnf_loader"}, how_to_update="Updates for it show at the top of My mods, while CNF is shown there.")
         data["mods"].append(entry)
         save_json(TRACKED, data)
     return {"ok": True, "msg": "Added %s%s." % (name, (" (newest: %s)" % rel["title"]) if rel else "")}
@@ -2768,11 +2774,12 @@ RUNS = (".bat", ".cmd", ".ps1", ".psm1", ".exe", ".msi", ".py", ".pyw", ".vbs", 
 SOURCE_FILES = ("cmakelists.txt", "cargo.toml", "package.json", "build.zig", "meson.build", "makefile")
 SOURCE_EXT = (".sln", ".vcxproj", ".cpp", ".c", ".h", ".hpp", ".rs", ".cs")
 ARCHIVE_MOD = (".rpf", ".ytd", ".yft", ".ydr", ".ybn", ".ycd", ".ymap", ".ytyp", ".awc")
-RUNNER_DIRS = ("mods", "plugins", "scripts", "profiles")
+RUNNER_DIRS = ("mods", "plugins", "scripts", "profiles", "packages")
 KINDS = {  # kind: (what it is, where it goes, note)
     "vise-script": ("VISE script (.luau)", "{runner}\\scripts", "Needs VISE on."),
     "vise-plugin": ("VISE plugin (.asi)", "{runner}\\plugins", "Needs VISE on."),
     "vicehook": ("ViceHook plugin (.asi)", "{runner}\\mods", ""),
+    "hook-by-vise": ("ViceHook plugin (.asi), started by VISE", "{runner}\\plugins", "Needs VISE on."),   # (in CNF: see CNF.led_to_vise)
     "vodka-dll": ("Launcher mod (.dll)", "{larp_mods}", ""),
     "runner": ("Files for the runner's mods / plugins / scripts folders", "{runner}", ""),
     "car-pack": ("Car pack (patches.txt: replaces a car's files as the game reads them)", "{runner}\\cars",
@@ -4642,19 +4649,43 @@ def _vise_package(root):
     return d if isinstance(d, dict) and str(d.get("schema", "")).startswith("vise.mod_package") else {}
 
 
-def _plan(src, out, source, data):
-    """Work out what an unpacked mod is and where its files go. Returns the plan, or ok False with why not."""
+def _package_id(root):
+    """A VISE package by itself: the id in its vise.mod.json. VISE finds it only in packages\\<id>. "" when it isn't one, None when VISE wouldn't
+    take that id (its rule: core/include/vise/mod_package.hpp)."""
+    try:
+        with open(os.path.join(root, "vise.mod.json"), encoding="utf-8-sig") as f:
+            pid = str(json.load(f)["id"])
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    good = r"(?ai)(?!(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)|(lib|examples)$)(?!.*\.\.)[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9_-])?"
+    return pid if re.fullmatch(good, pid) else None
+
+
+def _plan(src, out, source, data, to_vise=None):
+    """Work out what an unpacked mod is and where its files go. Returns the plan, or ok False with why not. to_vise: in CNF, whether a mod made for
+    ViceHook goes into the plugins folder; None: where it starts right now."""
     paths = data["paths"]
     root = _package_root(out)
     files, skipped = _list(root)
     if not files:
         return {"ok": False, "msg": "There's nothing in it to install."}
+    pack = _package_id(root)
+    if pack:   # all of it belongs to the mod
+        files, skipped = sorted(files + skipped), []
     low = [f.lower() for f in files]
     base = {f.rsplit("/", 1)[-1] for f in low}
-    bare, known = is_bare(paths), base & set(SPECIAL)   # (known: a part of VISE and so on, named further down)
-    part = CNF.package(files, lambda f: os.path.join(root, *f.split("/")), bare and not known, cnf_home(paths) if "avrt.dll" in base else "")
+    bare, known, home = is_bare(paths), base & set(SPECIAL), main_home(paths)   # (known: a part of VISE and so on, named further down)
+    at_now = lambda f: os.path.join(root, *f.split("/"))
+
+    def no(why):   # in CNF with what is known about the mod there: for one that has to be put in by hand, how
+        return {"ok": False, "msg": " ".join([why] + (CNF.warn(home, _name_version(src)[0], files, "", at_now, repo_page(source or {})) if bare else []))}
+    part = CNF.package(files, at_now, bare and not known, cnf_home(paths) if "avrt.dll" in base else "")
     if part or no_loader(paths):
-        return {"ok": False, "msg": part or "Not installed: " + no_loader(paths)}
+        return no(part) if part else {"ok": False, "msg": "Not installed: " + no_loader(paths)}
+    if pack is None:
+        return no("It's a VISE package, but VISE wouldn't start it: its vise.mod.json has no id that VISE takes. Look for a newer release of the mod.")
     mans = [f for f in files + skipped if f.lower().rsplit("/", 1)[-1] == "patches.txt"]
     streams = [f for f in files + skipped if f.lower().rsplit("/", 1)[-1] == STREAM_MANIFEST]
     if streams:  # a full-detail car pack: carstream.json + stream\ files for the vicerpf_mods loader
@@ -4666,7 +4697,9 @@ def _plan(src, out, source, data):
         return _plan_car_pack(src, out, root, sorted(files + skipped), mans[0], source, data)
     for b, who in SPECIAL.items():
         if b in base:
-            return {"ok": False, "msg": "This is part of %s, which updates its own way: %s%s" % (who, _how(data, who), CNF.VISE_BY if bare and who == "VISE" else "")}
+            if bare and who == "Kerosene":
+                return {"ok": False, "msg": "%s %s" % ("This is Kerosene." if "kerosene.asi" in base else "It brings ViceHook along.", CNF.KEROSENE_BY)}
+            return no("This is part of %s, which updates its own way: %s%s" % (who, _how(data, who), CNF.VISE_BY if bare and who == "VISE" else ""))
     linux = [f for f in files if "/" in f and f.split("/")[0].lower() == "linux"]   # the same mod for Linux, in the same zip
     if linux and len(linux) < len(files):
         files, skipped = [f for f in files if f not in linux], skipped + linux
@@ -4683,7 +4716,7 @@ def _plan(src, out, source, data):
         if vise_set is None:   # an installer, or a script that does more than copy: only the plain mod files, without it
             why, left_notes = _without_installer(root, files, skipped, runs, _read_text(in_folder(paths, "runner", "vise.ini")), " (follow its read-me).")
             if why:
-                return {"ok": False, "msg": why}
+                return no(why)
             vise_set = {}
         links = not left_notes and any(re.search(r"(?i)-itemtype\s+['\"]?(junction|symboliclink|hardlink)|\bmklink\b", _read_text(os.path.join(root, *r.split("/"))) or "")
                     for r in runs)   # (only scripts get here)
@@ -4700,8 +4733,11 @@ def _plan(src, out, source, data):
         return {"ok": False, "msg": "It's a game-archive mod (vicerpf). Those need a hand install (follow its read-me)."}
     top_dirs = {f.split("/")[0].lower() for f in files if "/" in f}
     top_files = [f for f in files if "/" not in f]
-    if top_dirs == {"mods"} and not top_files and any(f.endswith(".dll") for f in low) and not any(f.endswith(".asi") for f in low):
-        root = os.path.join(root, "mods")  # a Vodka mod packed in a mods\ folder
+    dlls, asis = ([f for f in files if f.lower().endswith(x)] for x in (".dll", ".asi"))
+    hooked = bare and not dlls and not {f.removeprefix("mods/").split("/")[0] for f in low} & CNF.VISE_READS and [at_now(f) for f in asis]
+    second, to_vise = to_vise is not None, bool(hooked) and (CNF.led_to_vise(home, hooked) if to_vise is None else to_vise)
+    if top_dirs == {"mods"} and not top_files and (dlls and not asis or to_vise or second):
+        root = os.path.join(root, "mods")  # a Vodka mod packed in a mods\ folder, or in CNF one that belongs into the plugins folder
         files, more = _list(root)
         skipped += ["mods/" + s for s in more]
         top_dirs, top_files = {f.split("/")[0].lower() for f in files if "/" in f}, [f for f in files if "/" not in f]
@@ -4725,21 +4761,23 @@ def _plan(src, out, source, data):
         files, top_dirs = [f for f in files if f not in skipped], top_dirs - papers
     of = lambda ext: sorted(f for f in top_files if f.lower().endswith(ext))
     luau, asi, dll = of(".luau"), of(".asi"), of(".dll")
-    if top_dirs and top_dirs <= set(RUNNER_DIRS) and not top_files:
-        kind = "runner"
-        main = next((f for f in files if f.lower().endswith(".asi")), None) or next((f for f in files if f.lower().endswith(LOOSE)), files[0])
+    if pack:
+        kind, main = "runner", "vise.mod.json"
+    elif top_dirs and top_dirs <= set(RUNNER_DIRS) and not top_files:
+        kind = "runner"   # (a package is known by its vise.mod.json, however the next release is packed)
+        main = next((f for x in ("/vise.mod.json", ".asi", LOOSE) for f in files if f.lower().endswith(x)), files[0])
     elif luau and not asi and not dll:
         kind, main = "vise-script", luau[0]
     elif asi and not luau:
         vise = [b"vise_plugin_init\x00" in open(os.path.join(root, f), "rb").read() for f in asi]
         if any(vise) and not all(vise):
             return {"ok": False, "msg": "It has both VISE and ViceHook plugins in it, so it needs a hand install (follow its read-me)."}
-        kind, main = ("vise-plugin" if all(vise) else "vicehook"), asi[0]
+        kind, main = ("vise-plugin" if all(vise) else "hook-by-vise" if to_vise else "vicehook"), asi[0]
     elif dll and not asi and not luau:
         kind, main = "vodka-dll", dll[0]
     else:
-        return {"ok": False, "msg": "Couldn't tell where this one goes (no single .asi, .dll or .luau at its top level): install it by hand (follow its read-me)."}
-    label, dest_key, kind_note = KINDS[kind]
+        return no("Couldn't tell where this one goes (no single .asi, .dll or .luau at its top level): install it by hand (follow its read-me).")
+    label, dest_key, kind_note = KINDS[kind] if not pack else ("VISE package, into packages\\" + pack, "{runner}", "Needs VISE on.")
     dest = expand(dest_key, paths)
     if unresolved(dest):
         return {"ok": False, "msg": need_folder(unresolved(dest))}
@@ -4768,7 +4806,8 @@ def _plan(src, out, source, data):
         version = dt.datetime.fromtimestamp(os.path.getmtime(src)).strftime("%Y-%m-%d")
     source = source or _finder_source(name)
     # is it a mod that's already on the list?
-    main_dest = _norm(placer(dest_key, paths)(main))
+    prefix = "packages/%s/" % pack if pack else ""
+    main_dest = _norm(placer(dest_key, paths)(prefix + main))
     target = None
     for m in data["mods"]:
         spec = m.get("installed", {})
@@ -4777,7 +4816,7 @@ def _plan(src, out, source, data):
                 or (len(_alnum(name)) >= 4 and _alnum(m["name"]).startswith(_alnum(name)))):
             target = m
             break
-    notes, action, prefix = [], "install", ""
+    notes, action = [], "install"
     if target:
         t = target.get("toggle") or {}
         watch = target.get("installed", {}).get("type", "none") == "none" and not t
@@ -4785,6 +4824,9 @@ def _plan(src, out, source, data):
             action = "watch"  # on the list as watch-only: it becomes an installed mod
             name, source = target["name"], target.get("source") or source
         elif t.get("store"):
+            lies = {os.path.basename(os.path.dirname(f)).lower() for f in _places(target, paths) if f.lower().endswith(".asi")}
+            if hooked and not second and lies in ({"mods"}, {"plugins"}) and lies != {"plugins" if to_vise else "mods"} and all(CNF._for_hook(f) for f in hooked):
+                return _plan(src, out, source, data, lies == {"plugins"})   # (an update goes where the mod is: ViceHook may have come or gone since)
             tdest = expand(t["dest"], paths)
             inside = dest_key.lower().startswith(t["dest"].lower() + "\\")   # (by name first: a launcher may keep the inner folder elsewhere)
             if inside:
@@ -4829,7 +4871,7 @@ def _plan(src, out, source, data):
         keys = _ini_keys_for(target, root, files, prefix, paths)
         if keys:
             notes.append("Your settings in %s carry over." % ", ".join(sorted(keys)))
-    if kind in ("vise-script", "vise-plugin") or any((prefix + f).lower().startswith(("plugins/", "scripts/")) for f in files):
+    if kind in ("vise-script", "vise-plugin", "hook-by-vise") or any((prefix + f).lower().startswith(("plugins/", "scripts/", "packages/")) for f in files):
         loader = in_folder(paths, "runner", "mods", "vise-loader.dll")
         luau_on = os.path.exists(in_folder(paths, "runner", "plugins", "vise-luau.asi"))
         if not os.path.exists(loader):
@@ -4853,8 +4895,9 @@ def _plan(src, out, source, data):
     g_notes, hold = loader_guard(root, files, data, target["name"] if target else None)  # loaders that switch others off
     notes += g_notes
     if bare:
-        notes += CNF.warn(main_home(paths), name, files, version, lambda f: os.path.join(root, *f.split("/")))
-        notes += CNF.left_out(main_home(paths), [at(prefix + f) for f in files])
+        notes += CNF.warn(home, name, files, version, at_now, repo_page(source or {}))
+        put = {at(prefix + f): at_now(f) for f in files}
+        notes += CNF.left_out(home, put, put.get)
         notes += [x for x in [CNF.empty_cache(files).strip()] if x]
     if skipped:
         notes.append("Left out: %s%s." % (", ".join(skipped[:6]), " and %d more" % (len(skipped) - 6) if len(skipped) > 6 else ""))

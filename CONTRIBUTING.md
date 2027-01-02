@@ -14,11 +14,15 @@ Thanks for helping. Issues and pull requests are welcome.
 - **Check before sending**:
 
   ```bat
-  py -3 -I -m py_compile gta6tools.py self_update.py launchers.py cnf_launcher.py modscan.py app\Orion.pyw
+  py -3 -I -m py_compile gta6tools.py self_update.py launchers.py cnf_launcher.py cnf_setup.py modscan.py app\Orion.pyw
   py -3 gta6tools.py paths
   py -3 -I tests\cnf_test.py
+  py -3 -I tests\cnf_setup_test.py
   py -3 -I tests\self_update_test.py
   ```
 
+- **The CNF mod starter** (`starter/`) is the one part that isn't Python. It has releases of its own here (`cnf-starter-<version>`), never marked as
+  the latest one. After one of those, put its version, size and SHA-256 into `KNOWN` in `cnf_setup.py`. Don't copy code from cnf-loader into it
+  or into Orion: that project has another licence (GPL-3.0).
 - The Vodka patch in `patches/` is GPL-3.0-or-later; contributions to it are under that license, everything else
   under MIT.

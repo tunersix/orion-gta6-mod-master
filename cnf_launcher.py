@@ -1,10 +1,10 @@
 """What Orion knows about CNF (cnf.exe), a launcher that starts no mods by itself.
 
-Mods only start there with a loader beside cnf.exe. The public one is cnf-loader, a project of its own (GPL-3.0; nothing of it is in
-Orion): a file called avrt.dll that starts every .dll and .asi in bin\\mods, and VISE. CNF's DLC pack is a file of the same name in the
-same folder, so only one of the two can be there. Orion tells them apart and leaves them alone: it never puts an avrt.dll there, and
-never moves or replaces one. VISE starts in CNF without it too, by its own xinput1_4.dll, but then nothing in bin\\mods does.
-Nothing in this file changes anything on the PC.
+Mods only start there with a loader beside cnf.exe. The usual one is cnf-loader, a project of its own (GPL-3.0; nothing of it is in
+Orion): a file called avrt.dll that starts every .dll and .asi in bin\\mods. CNF's DLC pack is a file of the same name in the same folder,
+so only one of the two can be there; Orion's own starter, wevtapi.dll, starts the mods beside the DLC pack. VISE starts in CNF without
+either, by its own xinput1_4.dll, but then nothing in bin\\mods does. cnf_setup.py puts all that in when the person presses the button for
+it. Nothing in this file changes anything on the PC.
 """
 import hashlib
 import os
@@ -15,7 +15,7 @@ REPO = "scarlettdoppler/cnf-loader"
 CORE = "vise_core.dll"   # VISE itself: cnf-loader starts it, or VISE's own xinput1_4.dll
 OFF = ".disabled"   # what cnf-loader's own manager (cnf-mods.exe) puts behind a file's name to switch it off
 PICTURES_OK = (0, 3, 6)   # the first cnf-loader with which VISE's texture plugin works (before it the game ends, exit code 3)
-LOADERS = {  # SHA-256 of avrt.dll in each release of cnf-loader, as its release notes give it
+LOADERS = {  # SHA-256 of avrt.dll in the first releases of cnf-loader, as its release notes give it (cnf_setup.py adds those that GitHub names)
     "b59ef6e5ad4816c9036a1188945492a0145035f356f0e540a64e16d2a0c13bc6": "0.3.6",
     "280fd0cffc93995d80139f0895ea34dcf67c835308a77417c90e1accf70ce9f1": "0.3.5",
     "819352045414d2b88b02b8ca5de5964c5d09160ba24bee761ccbba5f1aa28ce4": "0.3.4",
@@ -24,6 +24,7 @@ LOADERS = {  # SHA-256 of avrt.dll in each release of cnf-loader, as its release
     "45711133785a2da064cca790be15d43bfd00ade3b5fc836b47baafc803834372": "0.3.1",
     "d10ec61ab3df6c7638780361ee629d110de08a2175e05c523b02613341d18b20": "0.3.0",
     "1e25ef281efb0e8a0f46bcd0addb6198f06fc37f2d985bc0817ceef5a35901c0": "0.1.0",
+    "8f532aa4fa01648d16f8c9d43de082a516d6dddc94eb4158bf474b753d5b8b51": "0.3.7",
 }
 DLC = {"ead5a195386c632174239b5aa4c0d55b811b4cb611f870ad614b7e8e60a2d7bc": ("0.0.3", "ee424ca0e9")}   # (version, the CNF build it's for)
 BESIDE = ("avrt.dll", "winmm.dll", "xinput1_4.dll", "wevtapi.dll", "version.dll", "dinput8.dll", "dxgi.dll", "winhttp.dll")   # names of
@@ -35,8 +36,14 @@ KNOWN = (  # letters and digits of a mod's name or file, the last version this w
     ("jfpcnativecontrols", "1.6.0", "JF PC Native Controls up to 1.6.0 can crash CNF at the start: take 1.7.0-rc.2 or newer."),
     ("vicegaragepics", "0.4.1", "ViceGaragePics shows no pictures in CNF (seen with 0.4.1)."),
 )
-VISE_ONLY = "VISE alone starts its plugins and scripts, but not the .dll and .asi mods in CNF's mods folder: those need cnf-loader (%s)." % PAGE
-VISE_BY = " In CNF, cnf-loader's own manager (cnf-mods.exe) installs it: " + PAGE
+SET_UP = "Set that up at the top of My mods, while CNF is shown there."
+VISE_ONLY = "VISE alone starts its plugins and scripts, but not the .dll and .asi mods in CNF's mods folder. " + SET_UP
+VISE_BY = " In CNF, Orion gets it and puts it in itself: look at the top of My mods, while CNF is shown there."
+KEROSENE_BY = ('In CNF, Orion gets Kerosene itself, with the ViceHook it needs: press "Add Kerosene" at the top of My mods, while CNF is shown there. '
+               "Later updates are there, too.")
+FOR_HOOK = ("A mod made for ViceHook is in CNF's mods folder, but VISE starts such a mod only from CNF's plugins folder. Uninstall it here and install it again, "
+            "or move its .asi file there, with CNF closed.")
+VISE_READS = {"stream", "textures", "patches", "overrides", "ranges", "tables", "entries"}   # folders of game files that VISE reads in CNF's mods folder only
 GARAGE = " If you use Two-Car Garages, don't load your save until it's back on: cars in a second garage bay could be lost."
 
 
@@ -62,7 +69,8 @@ def avrt(b):
     """Which avrt.dll is it? (kind, version, the CNF build it's made for); kind is cnf-loader, dlc or other. None: no such file."""
     sha, text = hashlib.sha256(b).hexdigest(), b.replace(b"\0", b"")   # (without the zeros, wide text reads like plain text)
     if sha in LOADERS or b"cnf_loader_first" in text:
-        return "cnf-loader", LOADERS.get(sha, ""), ""
+        v = re.search(rb"cnf-loader (\d+\.\d+\.\d+)", b)
+        return "cnf-loader", LOADERS.get(sha) or (v[1].decode() if v else ""), ""
     if sha in DLC or b"cnf-owned-addon" in text:
         return ("dlc",) + DLC.get(sha, ("", ""))
     return "other", "", ""
@@ -86,6 +94,21 @@ def made_for(path):
     return bool(_names_cnf(path))
 
 
+@_once
+def _for_hook(b):
+    """Is a mod made for ViceHook? (It names ViceHook.dll.)"""
+    return b"ViceHook.dll" in b.replace(b"\0", b"")
+
+
+def led_to_vise(home, asis):
+    """Do these .asi files belong in the plugins folder of this CNF? VISE starts mods made for ViceHook from there, also when the real ViceHook is in the
+    mods folder (each one once), so they go on when that one comes or goes. With VISE switched off only the real ViceHook starts them, from the mods
+    folder. asis: where they are right now"""
+    import cnf_setup
+    s = cnf_setup.look(home)
+    return bool(asis and s["vise"] and not (s["off"] and s["hook"])) and all(_for_hook(f) for f in asis)
+
+
 def _there(home, *name):
     return os.path.isfile(os.path.join(home, *name))
 
@@ -96,21 +119,28 @@ def _nums(v):
 
 def loader(home, files=()):
     """What starts the mods in this CNF: (kind, name, version), or None. files: names of files that are about to be there, too."""
-    a = avrt(os.path.join(home, "avrt.dll"))
+    import cnf_setup   # (not at the top: it needs this file itself)
+    a, own = avrt(os.path.join(home, "avrt.dll")), cnf_setup.starter_at(os.path.join(home, "wevtapi.dll"))
     if a and a[0] == "cnf-loader":
         return a[0], "cnf-loader", a[1]
+    if own:
+        return "starter", "Orion's own starter", own
+    if cnf_setup.hooks_start(home):   # (ViceHook's start file has the same name as VISE's)
+        return None
     return ("vise", "VISE", "") if _there(home, "xinput1_4.dll") and (CORE in files or _there(home, CORE)) else None
 
 
-def left_out(home, files):
-    """What nothing there starts, in words: VISE alone leaves CNF's mods folder be. files: a mod's, with their full paths."""
-    if (loader(home) or ("",))[0] != "vise":
-        return []
+def left_out(home, files, here=lambda f: f):
+    """What nothing there starts, in words. files: a mod's, with their full paths; here(file): where that one is right now."""
+    mods, kind = os.path.normcase(os.path.join(home, "mods")), (loader(home) or ("",))[0]
+    files = [f for f in files if os.path.normcase(os.path.dirname(f)) == mods]
+    if kind != "vise":
+        import cnf_setup
+        return [FOR_HOOK] * (kind == "cnf-loader" and not cnf_setup.look(home)["hook"] and any(led_to_vise(home, [here(f)]) for f in files if f.lower().endswith(".asi")))
     top = os.path.dirname(home)
     types = (".dll",) if any(_there(top, x + ".cmd") for x in ("PLAY", "START", "MAKE")) else (".dll", ".asi")   # (one of these above bin,
     # and VISE takes CNF for another launcher: then it starts the .asi files in the mods folder as well)
-    mods = os.path.normcase(os.path.join(home, "mods"))
-    return [VISE_ONLY] if any(os.path.normcase(os.path.dirname(f)) == mods and f.lower().endswith(types) for f in files) else []
+    return [VISE_ONLY] * any(f.lower().endswith(types) for f in files)   # (it leaves CNF's mods folder be)
 
 
 def garage(files):
@@ -122,12 +152,12 @@ def why_not(home, files=()):
     """Why a mod put into this CNF wouldn't start, and what to do about it. "" when a loader is there. files: see loader()"""
     if loader(home, files):
         return ""
-    if _there(home, "xinput1_4.dll") and _there(home, "vise-bundle.json"):
+    if _there(home, "xinput1_4.dll") and _there(home, "vise-bundle.json") and not _there(home, CORE):
         return "VISE, which starts the mods in this CNF, is off (its %s isn't beside cnf.exe). Switch VISE on first." % CORE
-    a = avrt(os.path.join(home, "avrt.dll"))
-    return "CNF starts no mods by itself, and no mod loader is in its folder yet. Get cnf-loader first: %s (its avrt.dll goes beside cnf.exe)." % PAGE + (
-        " The avrt.dll there now is %s. Only one file of that name can be there, so you have to choose." % (
-            "CNF's DLC pack" if a[0] == "dlc" else "from something else") if a else "")
+    import cnf_setup
+    if cnf_setup.hooks_start(home) and cnf_setup.look(home)["hook"]:
+        return "Only mods made for ViceHook start in CNF so far. " + SET_UP
+    return "CNF starts no mods by itself, and nothing that starts them is in its folder yet. " + SET_UP
 
 
 def _old(home):
@@ -137,33 +167,30 @@ def _old(home):
 
 
 def about(home):
-    """For the window: what's missing before mods start, the parts that are there, and what to look out for."""
+    """For the window: what's missing before mods start, what to look out for, and what is there and what a press would do (setup)."""
+    import cnf_setup
     k, a, mine = loader(home), avrt(os.path.join(home, "avrt.dll")), build(os.path.join(home, "cnf.exe"))
-    parts, look = [], []
-    if k:
-        parts.append(("%s %s" % k[1:]).strip())
-    if a and a[0] == "dlc":
-        parts.append(("DLC pack " + a[1]).strip())
-        if a[2] and mine and a[2] != mine:
-            look.append("The DLC pack there is made for another CNF build (%s), so it does nothing in this one." % a[2])
-    parts += [n for n, f in (("VISE", (CORE,)), ("ViceHook", ("mods", "ViceHook.dll"))) if n not in parts and _there(home, *f)]
+    setup, look = cnf_setup.state(home, network=False), []
+    if a and a[2] and mine and a[2] != mine:
+        look.append("The DLC pack there is made for another CNF build (%s), so it does nothing in this one." % a[2])
     if _old(home):
         look.append("cnf-loader %s is there: before 0.3.6 the game ends when VISE shows the pictures of a texture mod. Update it." % k[2])
-    if k and k[0] == "cnf-loader" and "VISE" in parts and "ViceHook" in parts:
-        look.append("VISE and ViceHook are both there. cnf-loader's page says to use only one of them.")
     mods = os.path.join(home, "mods")
-    look += left_out(home, [os.path.join(mods, f) for f in os.listdir(mods)] if os.path.isdir(mods) else [])
-    return {"need": why_not(home), "page": PAGE, "parts": parts, "look": look}
+    look += [x.replace(" " + SET_UP, "") for x in left_out(home, [os.path.join(mods, f) for f in os.listdir(mods)] if os.path.isdir(mods) else [])]
+    return {"need": why_not(home), "page": PAGE, "look": look + setup["look"], "setup": setup}
 
 
-def warn(home, name, files, version="", here=lambda f: None):
-    """What is known to go wrong with this mod in CNF: a list of sentences. here(file): that file's full path, to look inside."""
+def warn(home, name, files, version="", here=lambda f: None, page=""):
+    """What is known about this mod in CNF, in sentences: what cnf-loader's page says, else what was seen to go wrong. here(file): that file's full
+    path, to look inside. page: the mod's project page."""
+    import cnf_setup
     last, kind = lambda x: x.replace("\\", "/").rsplit("/", 1)[-1].lower(), (loader(home) or ("",))[0]
     said = [re.sub(r"[^a-z0-9]", "", last(x)) for x in [name] + list(files)]
-    out = [what for key, seen, what in KNOWN if any(s.startswith(key) for s in said)
-           and (not _nums(version) or _nums(version)[:3] <= _nums(seen))]
+    listed = cnf_setup.works(name, files, page, kind)
+    out = [listed["text"]] if listed else [what for key, seen, what in KNOWN if any(s.startswith(key) for s in said)
+                                           and (not _nums(version) or _nums(version)[:3] <= _nums(seen))]
     tex = next((f for f in files if last(f) == "vise-textures.asi"), None)
-    if (tex or any(f.lower().endswith(".dgtex") for f in files)) and (_old(home) or kind != "cnf-loader"):
+    if (tex or any(f.lower().endswith(".dgtex") for f in files)) and (_old(home) or kind not in ("cnf-loader", "starter")):
         p = (here(tex) if tex else None) or os.path.join(home, "plugins", "vise-textures.asi")
         if not made_for(p):   # (a build of it made for CNF is fine without cnf-loader)
             out.append("VISE's texture plugin (vise-textures.asi) ends the game in CNF (exit code 3 or 4) without cnf-loader 0.3.6 or newer.")
@@ -185,8 +212,10 @@ def package(files, at, bare, home=""):
         if new not in what and not (bare and b in BESIDE and "/" not in f):
             continue
         now = (avrt(os.path.join(home, b)) or ("",))[0] if new and home else ""
-        return "%s It goes beside cnf.exe, by hand and with CNF closed.%s Nothing was changed." % (
+        return "%s %s%s Nothing was changed." % (
             "This is %s: a part of the launcher, not a mod." % what[new] if new in what else "%s isn't a mod for the mods folder." % f,
+            "Orion gets it and puts it in itself: look at the top of My mods, while CNF is shown there." if new == "cnf-loader" else
+            "It goes beside cnf.exe, by hand and with CNF closed.",
             " The avrt.dll there now is %s, and the new file would replace it: only one of them can be there." % what.get(now, "a different one")
             if now and now != new else "")
     return ""

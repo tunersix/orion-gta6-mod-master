@@ -1,7 +1,32 @@
 # Orion's own update, from the release file to the window that opens again: made-up folders, and a pretend GitHub on this PC.
 # py -3 -I tests\self_update_test.py      (nothing of your own is read or changed, nothing goes to the internet)
 # The release job runs it too, on Linux: there only what works without Windows is checked.
-import atexit, hashlib, importlib.util, io, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, time, types, zipfile
+import atexit, ctypes, hashlib, importlib.util, io, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading, time, traceback, types, zipfile
+
+
+def alone():
+    """Starts this test once more, on a Windows desktop of its own: none of its windows shows on yours, and none of Orion's there gets in its way."""
+    class Startup(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint), ("a", ctypes.c_wchar_p), ("desktop", ctypes.c_wchar_p), ("b", ctypes.c_wchar_p), ("c", ctypes.c_uint * 7),
+                    ("flags", ctypes.c_uint), ("d", ctypes.c_uint), ("e", ctypes.c_void_p), ("std", ctypes.c_void_p * 3)]
+    P, u, k = ctypes.c_void_p, ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    u.CreateDesktopW.restype = k.GetStdHandle.restype = P
+    name, line = "OrionTest%d" % os.getpid(), ctypes.create_unicode_buffer(subprocess.list2cmdline([sys.executable, "-I", "-B", os.path.abspath(__file__), "--alone"]))
+    desk, started, code = P(u.CreateDesktopW(ctypes.c_wchar_p(name), None, None, 0, 0x10000000, None)), (P * 3)(), ctypes.c_uint(1)
+    s = Startup(desktop="winsta0\\" + name, flags=0x100)   # STARTF_USESTDHANDLES
+    s.size = ctypes.sizeof(s)
+    for i in range(3):
+        s.std[i] = k.GetStdHandle(ctypes.c_uint(-10 - i & 0xFFFFFFFF))
+        k.SetHandleInformation(P(s.std[i]), 1, 1)
+    if not desk or not k.CreateProcessW(None, line, None, None, 1, 0, None, None, ctypes.byref(s), started):
+        sys.exit("This test needs a desktop of its own, and Windows doesn't give it one.")
+    k.WaitForSingleObject(P(started[0]), -1)
+    k.GetExitCodeProcess(P(started[0]), ctypes.byref(code))
+    sys.exit(code.value)
+
+
+if os.name == "nt" and "--alone" not in sys.argv:
+    alone()
 TESTS = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(TESTS)
 ROOT = tempfile.mkdtemp(prefix="orionSU")
@@ -50,7 +75,8 @@ sha = lambda b: hashlib.sha256(b).hexdigest()
 
 # ---------------------------------------------------------------- the files of this Orion
 # Never anything of your own, also when this runs in the folder Orion is used from.
-OWN = {"state", "reports", "backups", "mod-backups", "downloads", "car-builds", "tools", "lib", "build", "tracked.json", "config.json", "orion-files.json"}
+# The CNF mod starter isn't part of Orion's zip either.
+OWN = {"starter", "state", "reports", "backups", "mod-backups", "downloads", "car-builds", "tools", "lib", "build", "tracked.json", "config.json", "orion-files.json"}
 ORION = {}
 for a, ds, fs in os.walk(TOP):
     ds[:] = [d for d in ds if d not in ("__pycache__", ".git", ".venv", "venv", ".vscode", ".idea") and not (a == TOP and d in OWN)]
@@ -128,8 +154,9 @@ with zipfile.ZipFile(io.BytesIO(b1)) as z:
 T1 = "Orion-%s/" % V1
 listed = json.loads(Z1[T1 + "orion-files.json"])
 ok("everything is under Orion-<version>/", all(x.startswith(T1) for x in Z1), list(Z1)[:5])
-ok("every committed file is in it, and only the list is new",
-   sorted(x[len(T1):] for x in Z1) == sorted(git(SRC, "-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "HEAD").split("\n") + ["orion-files.json"]))
+OUT = re.compile(r"starter/|docs/releases/cnf-starter-")   # (the CNF mod starter has releases of its own: .gitattributes keeps its files out)
+whole = git(SRC, "-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "HEAD").split("\n")
+ok("every committed file is in it but the CNF mod starter's, and only the list is new", sorted(x[len(T1):] for x in Z1) == sorted([x for x in whole if not OUT.match(x)] + ["orion-files.json"]))
 ok("the list has every other file, with the checksum of its bytes in the zip",
    listed == {"version": V1, "files": {x[len(T1):]: sha(b) for x, b in Z1.items() if x != T1 + "orion-files.json"}})
 ends = {x[len(T1):]: (b.count(b"\r\n"), b.count(b"\n"), b.count(b"\r")) for x, b in Z1.items() if b"\0" not in b}
@@ -482,7 +509,7 @@ NOTES = os.path.join(ROOT, "notes.txt")
 os.environ["ORION_TEST"] = ROOT
 
 
-def notes(k=1, wait=20):
+def notes(k=1, wait=60):
     """What the stand-in windows wrote, as soon as it's k lines."""
     until, got = time.time() + wait, []
     while len(got) < k and time.time() < until:
@@ -828,8 +855,423 @@ U._JOB.acquire()
 ok("a second install at the same time: refused", "already under way" in U.install()["msg"] and U.status()["busy"])
 U._JOB.release()
 
+# ---------------------------------------------------------------- what was found after 1.3.1 (point 11 is in cnf_test.py, 9 further down)
+def point(fn):
+    """An error in one of these is a failed check, and the others go on."""
+    try:
+        fn()
+    except Exception:
+        ok(fn.__doc__, False, traceback.format_exc()[-900:])
+
+
+user = ctypes.WinDLL("user32")
+user.FindWindowExW.restype = ctypes.c_void_p
+
+
+def sign(kind="OrionUpdateSign", close=False):
+    """What the small window says that shows while Orion is closed. None: there is none. (kind "#32770": a message box)"""
+    top, texts, h = user.FindWindowExW(None, None, ctypes.c_wchar_p(kind), None), [], None
+    while top:
+        h = user.FindWindowExW(ctypes.c_void_p(top), ctypes.c_void_p(h), None, None)
+        if not h:
+            if close:
+                user.PostMessageW(ctypes.c_void_p(top), 0x10, None, None)   # WM_CLOSE
+            return " ".join(texts).strip() if user.IsWindowVisible(ctypes.c_void_p(top)) else None
+        b = ctypes.create_unicode_buffer(500)
+        user.SendMessageW(ctypes.c_void_p(h), 0x0D, 500, b)   # WM_GETTEXT
+        texts.append(b.value)
+
+
+def signs(fn):
+    """-> the texts the small window had while fn ran, in their order"""
+    seen, end = [], threading.Event()
+
+    def look():
+        while not end.is_set():
+            t = sign()
+            if t and seen[-1:] != [t]:
+                seen.append(t)
+            time.sleep(0.02)
+    t = threading.Thread(target=look)
+    t.start()
+    try:
+        fn()
+    finally:
+        end.set()
+        t.join()
+    return seen
+
+
+def soon(what, wait=10):
+    """Waits until that's so. -> is it?"""
+    until = time.time() + wait
+    while not what() and time.time() < until:
+        time.sleep(0.05)
+    return bool(what())
+
+
+def full(u):
+    """From now on that engine's drive has no room."""
+    def f(path, mode="r", *a, **k):
+        if "w" in mode:
+            open(path, mode, *a, **k).close()
+            raise OSError(28, "No space left on device", str(path))
+        return open(path, mode, *a, **k)
+    u.open = f
+
+
+class Held:
+    """Another program has that file open. alone: nobody else can even read it."""
+    def __init__(self, path, alone=False):
+        k = ctypes.WinDLL("kernel32")
+        k.CreateFileW.restype = ctypes.c_void_p
+        self.h, self.k = ctypes.c_void_p(k.CreateFileW(ctypes.c_wchar_p(path), 0x80000000, 0 if alone else 1, None, 3, 0, None)), k
+        assert self.h.value != ctypes.c_void_p(-1).value, path
+
+    def let_go(self):
+        self.k.CloseHandle(self.h)
+
+
+kept = lambda u: json.loads(rd(u._here("look.json")))
+
+
+def waiting(name):
+    """A home where a message waits, and a new version is known."""
+    u = engine(home(name))
+    hub.release(B, ZIP[B])
+    u.look(True)
+    w(u._here("look.json"), json.dumps(dict(kept(u), msg="hello")))
+    return u
+
+
+def p1():
+    """1. a full drive while a message waits"""
+    u = waiting("full")
+    full(u)
+    s = [u.status(), u.status()]
+    ok("1. a full drive while a message waits: it's shown, once, and the window gets its answer", [x["msg"] for x in s] == ["hello", None] and s[1]["new"], s)
+    hub.release(C, ZIP[C])
+    s = u.look(True)
+    ok("1. a look on a full drive: the newer version is known all the same", s["new"] and s["latest"]["version"] == C and not s["error"], s)
+    r = u.skip(C)
+    ok("1. a skip on a full drive: it holds, and it says for how long", r["ok"] and "until Orion is closed" in r["msg"] and not u.status()["new"] and not u.look(True)["new"], r)
+    r = u.install()
+    ok("1. an update on a full drive: refused in words", not r["ok"] and not r["restart"], r)
+    u.open = open
+    u.look(True)
+    k = kept(u)
+    ok("1. when there's room again, all of that gets into the file", (k["msg"], k["skip"], k["latest"]["version"]) == (None, C, C) and "until" not in u.skip("")["msg"], k)
+
+
+def p6():
+    """6. look.json is held while a message waits"""
+    u = waiting("held look")
+    h, t = Held(u._here("look.json")), time.time()
+    s = u.status()
+    t = time.time() - t
+    ok("6. another program holds look.json while a message waits: the window gets its answer, and soon", s["msg"] == "hello" and t < 2 and u.status()["msg"] is None, (s, t))
+    h.let_go()
+    u.look(True)
+    ok("6. and the next one that can writes it", kept(u)["msg"] is None, kept(u))
+    u = waiting("held look 2")
+    h = Held(u._here("look.json"), alone=True)
+    s = u.status()
+    h.let_go()
+    ok("6. one that can't even be read: no message now, but it isn't lost", s["msg"] is None and s["version"] == A and u.status()["msg"] == "hello", s)
+
+
+def p2():
+    """2. swap.json can't be taken away at the end"""
+    d, u = ready("held swap")
+    opens, held = u._opens, []
+    u.WAIT_HELD, u._opens = 1, lambda: (opens(), held.append(Held(u._here("swap.json"))))[0] or True
+    u.swap(d, DEAD)
+    got = notes()
+    ok("2. another program holds swap.json at the end: the new version stays", got == ["window 9.0.2 --updated"] and which(d) == B and "swap.json" in left(u) and not BOXES, (got, which(d), left(u), BOXES))
+    u = engine(d)
+    hub.release(C, ZIP[C])
+    u.look(True)
+    r = u.install()
+    ok("2. as long as it does, no other update begins, and it says which file", not r["ok"] and "swap.json" in r["msg"] and "Restart the PC" in r["msg"], r)
+    ok("2. Orion opens as always then, and its commands work", u.command() == "" and orion(d) == 0 and notes() == ["window 9.0.2 "] and which(d) == B and not BOXES, which(d))
+    held[0].let_go()
+    ok("2. the next start after that tidies up", orion(d) == 0 and notes() == ["window 9.0.2 "] and which(d) == B and not left(u), (which(d), left(u)))
+    d, u = ready("held swap back")
+    u._opens = lambda: held.append(Held(u._here("swap.json")))
+    u.swap(d, DEAD)
+    got = notes()
+    again = orion(d), notes()
+    held[1].let_go()
+    ok("2. held while the old version comes back: that one opens, now and the next time", got == ["window 9.0.1 "] and again == (0, got) and which(d) == A and not BOXES, (got, again, which(d), BOXES))
+    ok("2. and that is tidied up, too", orion(d) == 0 and notes() == got and which(d) == A and not left(u), (which(d), left(u)))
+
+
+def p3():
+    """3. the small window while Orion is closed"""
+    slow = {"app/Orion.pyw": WINDOW.replace("#HERE", "time.sleep(1.5)")}
+    d, u = ready("sign", package(B, **slow))
+    s = signs(lambda: u.swap(d, DEAD))
+    ok("3. during the swap a small window says what goes on, and it's gone when Orion is open", len(s) == 1 and "Orion is being updated to 9.0.2." in s[0] and "opens by itself" in s[0] and
+       notes() == ["window 9.0.2 --updated"] and soon(lambda: not sign()), (s, sign()))
+    u = engine(d)
+    u.go_back()
+    s = signs(lambda: u.swap(d, DEAD))
+    ok("3. the same on the way back", len(s) == 1 and "going back to 9.0.1" in s[0] and notes() == ["window 9.0.1 --updated"] and soon(lambda: not sign()), (s, sign()))
+    d, u = ready("sign back", package(B, **{"app/Orion.pyw": WINDOW.replace("#HERE", "time.sleep(1)\nraise RuntimeError('boom')")}))
+    s = signs(lambda: u.swap(d, DEAD))
+    ok("3. an update that is taken back: it says that, and is gone then, too", len(s) == 2 and "updated to 9.0.2" in s[0] and "9.0.1 is being put back" in s[1] and notes() == ["window 9.0.1 "] and
+       soon(lambda: not sign()), (s, sign()))
+    d, u = ready("sign waits")
+    u.WAIT_END = 1
+    s = signs(lambda: u.swap(d, os.getpid()))
+    ok("3. a window that doesn't close: gone as well", len(s) == 1 and soon(lambda: not sign()), (s, sign()))
+    d, u = ready("sign box")
+    held = []
+    u._opens = lambda: held.append(open(os.path.join(d, "app", "index.html"), "rb")) or False
+    at_box = []
+    u._box = lambda text: at_box.append((soon(lambda: not sign()), text))
+    u.swap(d, DEAD)
+    held[0].close()
+    ok("3. it's gone before a message comes", len(at_box) == 1 and at_box[0][0], at_box)
+    d, u = ready("sign ends")
+    mine = []
+    u.subprocess = Over(subprocess, Popen=lambda *a, **k: mine.append(subprocess.Popen(*a, **k)))
+    u._start_swap()   # (its "window" is this test, which doesn't end: it waits)
+    there = soon(sign, 20)
+    mine[0].kill()
+    mine[0].wait(10)
+    ok("3. a swap that is ended from outside takes it along", there and soon(lambda: not sign()), (there, sign()))
+    d = home("sign of the new one", files=U0.read_package(package(B, **slow), B))   # (the swap of 1.3.1 shows nothing, but the new Orion knows that it's the one it waits for)
+    u = engine(d)
+    me = u._lock(0)
+    w(u._here("swap.json"), "{}")
+    s = signs(lambda: orion(d, "--updated"))
+    me.close()
+    ok("3. when the swap shows none, as that of 1.3.1, the new Orion does until its window is there", len(s) == 1 and "updated to 9.0.2" in s[0] and notes() == ["window 9.0.2 --updated"] and not sign(), (s, sign()))
+
+
+def p4():
+    """4. a new version that falls over a moment after its window has opened"""
+    def falls(end):
+        return package(B, **{"app/Orion.pyw": WINDOW + "time.sleep(1)\n" + end})
+    d, u = ready("falls", falls("os._exit(5)\n"))
+    s = signs(lambda: u.swap(d, DEAD))
+    got, s2 = notes(2), engine(d).status()
+    ok("4. a version that opens and falls over a moment later: the one before is back and open", got == ["window 9.0.2 --updated", "window 9.0.1 "] and which(d) == A and not left(u) and not BOXES and
+       not os.path.exists(u._here("watching")), (got, which(d), left(u), BOXES))
+    ok("4. it says so, and doesn't offer that version again", "ended by itself" in (s2["msg"] or "") and "9.0.1 is back" in s2["msg"] and s2["skipped"] == B and not s2["new"], s2)
+    ok("4. the small window is there meanwhile, and gone afterwards", len(s) == 2 and "put back" in s[1] and soon(lambda: not sign()), (s, sign()))
+    for name, end in (("closed by the person", "U.closed()\nos._exit(5)\n"), ("ends without an error", "os._exit(0)\n")):
+        d, u = ready(name, falls(end))
+        u.swap(d, DEAD)
+        got = notes(1)
+        WHOLE["x"] = U0.read_package(falls(end), B)
+        ok("4. one that is %s: it stays" % name, got == ["window 9.0.2 --updated"] and which(d) == "x" and not left(u) and "is 9.0.2 now" in engine(d).status()["msg"], (got, which(d), left(u)))
+    d, u = ready("later", falls("time.sleep(2)\nos._exit(5)\n"))
+    u.WAIT_FALL, t = 0.5, time.time()
+    u.swap(d, DEAD)
+    got = notes(1)
+    time.sleep(3)
+    WHOLE["x"] = U0.read_package(falls("time.sleep(2)\nos._exit(5)\n"), B)
+    ok("4. one that falls over after that time: it stays, and nothing waits for it any more", got == ["window 9.0.2 --updated"] and which(d) == "x" and not left(u) and not os.path.exists(u._here("watching")), (got, which(d)))
+    del WHOLE["x"]
+    d, u = ready("falls on a full drive", falls("os._exit(5)\n"))
+    over = u._over
+    u._over = lambda: (over(), full(u))
+    u.swap(d, DEAD)
+    ok("4. when there's no room to go back: the new one stays as a whole", notes(1) == ["window 9.0.2 --updated"] and len([f for f in tree(d) if f.endswith(".orion-new")]) == 0 and u.version_of(d) == B, u.version_of(d))
+
+
+def p5():
+    """5. a file of the backup is missing"""
+    def cut(name, **more):
+        """A swap that is cut off when the new files are in and the window isn't open yet, and then a file of the backup gets lost."""
+        d, u = ready(name, **more)
+
+        def power():
+            raise KeyboardInterrupt
+        u._opens = power
+        try:
+            u.swap(d, DEAD)
+        except KeyboardInterrupt:
+            pass
+        u._no_sign() if hasattr(u, "_no_sign") else None
+        os.remove(u._here("before-9.0.2", "files", "app", "index.html"))
+        return d, engine(d)
+    d, u = cut("lost")
+    u.swap(d, DEAD)
+    got, s = notes(), engine(d).status()
+    ok("5. a backup that isn't whole any more, and the new version is: that one opens and says why", got == ["window 9.0.2 --updated"] and which(d) == B and not left(u) and not BOXES and
+       all(x in s["msg"] for x in ("9.0.1 couldn't come back", "app/index.html", "You have Orion 9.0.2 now")), (got, which(d), left(u), BOXES, s["msg"]))
+    ok("5. and the next start is like any other", orion(d) == 0 and notes() == ["window 9.0.2 "] and engine(d).status()["msg"] is None)
+    d, u = cut("lost half")
+    os.remove(os.path.join(d, "gta6tools.py"))
+    os.remove(os.path.join(d, "README.md"))
+    r = orion(d)
+    got = notes()
+    ok("5. cut off in the middle, and the unpacked new version is still there: it's put in to the end", r == 0 and done(u) and got == ["window 9.0.2 --updated"] and which(d) == B and not left(u), (r, got, which(d), left(u)))
+    d, u = cut("lost both")
+    os.remove(os.path.join(d, "gta6tools.py"))
+    shutil.rmtree(u._here("new"))
+    del BOXES[:]
+    u.swap(d, DEAD)
+    ok("5. neither is whole: a message that names the way out, and nothing else changes", len(BOXES) == 1 and all(x in BOXES[0] for x in (u.PAGE, d, "app/index.html", "way out", "settings stay")) and
+       "swap.json" in left(u) and not notes(wait=0.5), (BOXES, left(u)))
+    del BOXES[:]
+    for f, b in WHOLE[C].items():   # (what the message says)
+        w(os.path.join(d, f), b)
+    r = orion(d)
+    got = notes()
+    ok("5. and after that Orion opens", r == 0 and done(u) and got == ["window 9.0.3 --updated"] and which(d, ["docs/only-9.0.2.md"]) == C and not left(u), (r, got, which(d), left(u)))
+    d, u = cut("held")
+    w(u._here("before-9.0.2", "files", "app", "index.html"), WHOLE[A]["app/index.html"])
+    h = Held(u._here("before-9.0.2", "files", "app", "index.html"), alone=True)
+    u.swap(d, DEAD)
+    h.let_go()
+    ok("5. one that is only held right now isn't lost: it says what to do, and goes on the next time", len(BOXES) == 1 and "start Orion again" in BOXES[0] and orion(d) == 0 and done(u) and
+       notes() == ["window 9.0.1 "] and which(d) == A, (BOXES, which(d)))
+    del BOXES[:]
+
+
+def p7():
+    """7. a folder with a very long path"""
+    top = os.path.join(ROOT, "homes", "l" * 100)
+    os.makedirs(top, exist_ok=True)
+    last = max(len("\\state\\self-update\\before-9.0.2\\files\\" + f) for f in {*WHOLE[A], *WHOLE[B]})
+    room = 259 - last   # so long may the path of Orion's folder be
+    name = lambda k: os.path.join("l" * 100, "m" * (k - len(top) - 1))
+    try:
+        w(os.path.join(ROOT, "t" * 150, "t" * 150))   # (some PCs have no such limit)
+        limit = False
+    except OSError:
+        limit = True
+    d = home(name(room + 1))
+    u = engine(d)
+    hub.release(B, ZIP[B])
+    u.look(True)
+    r = u.install()
+    ok("7. a folder whose path is too long for the backup: said in words, with the length that fits" if limit else "7. (this PC has no limit for paths: nothing to refuse)",
+       (not r["ok"] and all(x in r["msg"] for x in ("too long for Windows", "%d letters" % (room + 1), "up to %d leave" % room, "shorter place", "mod list and settings")) and "Errno" not in r["msg"] if limit else r["ok"]) and
+       which(d) == A and (not limit or not left(u)) and not [x for x in os.listdir(u._here()) if "test" in x], (len(d), r, left(u)))
+    d, u = ready(name(room))
+    u.swap(d, DEAD)
+    ok("7. one letter less: that works", notes() == ["window 9.0.2 --updated"] and which(d) == B and not left(u), (len(d), which(d)))
+
+
+def p8():
+    """8. old backups"""
+    d = home("backups", C)
+    u, t = engine(d), time.time() - 9000
+
+    def backup(name, v, age, had=None, **more):
+        files = dict(WHOLE[v], **more)
+        for f, b in files.items():
+            if b is not None:
+                w(u._here(name, "files", f), b)
+        w(u._here(name, "before.json"), json.dumps({"version": v, "files": {f: sha(b) for f, b in files.items() if b is not None}}))
+        os.utime(u._here(name, "before.json"), (t - age, t - age))
+    backup("before-9.0.3", B, 90)   # what Go back puts in
+    backup("before-9.1.1", A, 1)
+    backup("undone-9.1.0", A, 2)
+    for name in ("before-9.0.9", "undone-9.0.8", "before-9.0.8-20270101-120000"):
+        backup(name, A, 10)
+    backup("before-9.0.7", A, 11, **{"README.md": b"my own words"})   # the person had changed that one
+    backup("before-9.0.6", A, 12)
+    w(u._here("before-9.0.6", "files", "mine.txt"))
+    backup("before-9.0.5", A, 13, **{"orion-files.json": None})
+    backup("before-9.0.4", A, 14)
+    outside = os.path.join(ROOT, "outside")
+    w(os.path.join(outside, "before.json"), rd(u._here("before-9.0.4", "before.json")))
+    for f, b in WHOLE[A].items():
+        w(os.path.join(outside, "files", f), b)
+    import _winapi
+    shutil.rmtree(u._here("before-9.0.4", "files", "docs"))
+    _winapi.CreateJunction(os.path.join(outside, "files", "docs"), u._here("before-9.0.4", "files", "docs"))
+    _winapi.CreateJunction(outside, u._here("before-9.0.2"))
+    os.utime(os.path.join(outside, "before.json"), (t - 20, t - 20))
+    backup("before christmas", A, 30)
+    backup("before-9.0.1x", A, 31)
+    w(u._here("before-9.0.0", "files", "README.md"))   # (one that isn't finished: no before.json)
+    was, out = set(os.listdir(u._here())), tree(outside)
+    going = {"before-9.0.9", "undone-9.0.8", "before-9.0.8-20270101-120000"}
+    w(u._here("swap.json"), "{}")
+    u.opened()
+    time.sleep(0.5)
+    os.remove(u._here("swap.json"))
+    ok("8. in the middle of an update nothing is tidied", set(os.listdir(u._here())) - {"opened", "watching"} == was)
+    u._clean("opened")
+    u.opened()
+    soon(lambda: not going & set(os.listdir(u._here())))
+    time.sleep(0.5)
+    now = set(os.listdir(u._here()))
+    ok("8. of the old backups the newest two stay, and the one that Go back needs; older ones of Orion go", was - now == going and u.status()["back"] == B, (sorted(was - now), sorted(now)))
+    ok("8. one with something of the person in it stays as it is, and nothing outside is touched", tree(outside) == out and rd(u._here("before-9.0.7", "files", "README.md")) == b"my own words" and
+       os.path.exists(u._here("before-9.0.6", "files", "mine.txt")) and which(d) == C, which(d))
+    for link in ("before-9.0.2", os.path.join("before-9.0.4", "files", "docs")):
+        os.rmdir(u._here(link))
+    backup("before-9.0.9", A, 10)
+    os.remove(u._here("before-9.0.9", "files", "README.md"))
+    os.remove(u._here("before-9.0.9", "files", "app", "index.html"))
+    u.opened()
+    ok("8. one that was only half gone goes the next time", soon(lambda: not os.path.exists(u._here("before-9.0.9"))), os.listdir(u._here()))
+
+
+def p10():
+    """10. Install with 6Mods during an update"""
+    link = "gta6mods://install/abc123"
+    links = lambda u: [json.loads(rd(os.path.join(os.path.dirname(u._here()), "links", x)))["url"] for x in sorted(os.listdir(os.path.join(os.path.dirname(u._here()), "links")))
+                       if x.endswith(".json")] if os.path.isdir(os.path.join(os.path.dirname(u._here()), "links")) else []
+    d, u = ready("link")
+    me = u._lock(0)
+    r = orion(d, link)
+    got = notes()
+    ok("10. Install with 6Mods during an update: the link waits for the next window, and it says so", r == 0 and links(u) == [link] and "being updated" in got[0] and "gets the mod" in got[0], (r, links(u), got))
+    shutil.rmtree(os.path.join(d, "state", "links"), ignore_errors=True)
+    w(os.path.join(d, "state", "links"))   # (a file in the folder's place: it can't be kept)
+    orion(d, link)
+    got = notes()
+    os.remove(os.path.join(d, "state", "links"))
+    ok("10. when it can't be kept: it says to press it again", "once more" in got[0], got)
+    orion(d, "http://example.invalid/")
+    ok("10. nothing else is kept", notes()[0].endswith("in a moment.") and links(u) == [])
+    me.close()
+    d, u = ready("link cut")
+    u._opens = lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+    try:
+        u.swap(d, DEAD)
+    except KeyboardInterrupt:
+        pass
+    u._no_sign() if hasattr(u, "_no_sign") else None
+    r = orion(d, link)
+    there = links(u)
+    gone(os.path.join(d, "state", "links"))
+    ok("10. pressed when the last update was cut off: the same", notes() == ["window 9.0.1 "] and done(u) and there == [link] and which(d) == A, (there, which(d)))
+
+
+def p12():
+    """12. two versions within one second"""
+    d, u = ready("second")
+    times = lambda: {f: int(os.stat(os.path.join(d, f)).st_mtime) for f in ("gta6tools.py", "self_update.py", "app/Orion.pyw") if os.path.exists(os.path.join(d, f))}
+    a, b = U0.read_package(package(A, **{"gta6tools.py": 'VERSION = "9.0.1"\n'}), A), U0.read_package(package(B, **{"gta6tools.py": 'VERSION = "9.0.2"\n'}), B)
+    for name, files in (("a", a), ("b", b)):
+        for f, x in files.items():
+            w(u._here(name, f), x)
+    mixed = []
+    for i in range(3):
+        for name, files in (("a", a), ("b", b)):
+            was = times()
+            u._put({f: sha(x) for f, x in files.items()}, u._here(name), [])
+            mixed += [name] if times()["gta6tools.py"] == was["gta6tools.py"] else []
+            said = subprocess.run([sys.executable, "-c", "import gta6tools; print(gta6tools.VERSION)"], cwd=d, capture_output=True, text=True).stdout.strip()
+            mixed += [said] if said != {"a": A, "b": B}[name] else []
+    ok("12. two versions of a file, as long as each other and written within one second: Python's compiled copies aren't mixed up", not mixed, mixed)
+
+
+for fn in (p1, p2, p3, p4, p5, p6, p7, p8, p10, p12):
+    point(fn)
+
 # ---------------------------------------------------------------- the whole way, with the real Orion: only pywebview is a stand-in (in its lib folder)
-PAGE = """import ctypes, json, os, sys, threading
+PAGE = """import ctypes, json, os, sys, threading, time
 windows, closed = [], threading.Event()
 D, kernel = os.environ["ORION_TEST"], ctypes.windll.kernel32
 sys.path.append(os.environ["ORION_TEST_CODE"])
@@ -870,7 +1312,9 @@ def create_window(title, js_api=None, **k):
 def start(**k):
     api, wish = windows[0].api, D + "/wish.txt"
     first = api.load()
-    api.poll()
+    links = api.poll().get("links")
+    if links:
+        note("links", links)
     look = api.orion_look(False)
     note("window", first["version"], sys.argv[1:], first["orion"]["msg"], look["new"], look["latest"] and look["latest"]["version"], look["back"], LEAKS)
     if not os.path.exists(wish):
@@ -878,6 +1322,10 @@ def start(**k):
     with open(wish) as f:
         do = f.read()
     os.remove(wish)
+    beside, _, do = do.rpartition("+")
+    if beside:   # another job is at work meanwhile, and it takes long
+        threading.Thread(target=api._job, args=(beside, lambda p: time.sleep(300)), daemon=beside != "mods").start()
+        time.sleep(0.5)
     r = getattr(api, do)()
     note(do, r["ok"], r["msg"], LEAKS)
     if r["ok"]:
@@ -933,6 +1381,42 @@ ok("a version whose window doesn't open: a program of its own puts the old one b
    got[2][3] == "Orion %s was put in, but its window didn't open, so Orion %s is back. Your own files weren't touched." % (V3, V1) and not got[2][4] and which(d, real=True) == V1 and not left(U),
    (got, which(d, real=True), left(U), rd(os.path.join(d, "state", "app.log")).decode("utf-8", "replace")[-1500:]))
 ok("and nothing went out to the internet", not LEAKS and not [x for x in got if x[-1]], (LEAKS, got))
+
+# 4, 9 and 10 with the real window's code
+w(U._here("look.json"), "{}")
+hub.release(V2, ZIP[V2])
+got = press("install+orion_install", 2)
+ok("9. beside a job that changes something: no update, and it says which", len(got) == 2 and not got[1][1] and "still busy (install)" in got[1][2] and which(d, real=True) == V1, got)
+t = time.time()
+got = press("mods+orion_install", 3)
+ok("9. the first search for new mods doesn't keep an update waiting", [x[1] for x in got] == [V1, True, V2] and which(d, real=True) == V2 and not left(U), (got, which(d, real=True)))
+ok("9. nor does the swap wait for it", time.time() - t < 60, time.time() - t)
+looks = re.search(rb"const LOOKS = /\^\(([a-z|]+)\)\$/", ORION["app/index.html"])
+same = re.search(rb"self\._busy - \{([^}]*)\}", ORION["app/Orion.pyw"])
+ok("9. the page and the window mean the same jobs", looks and same and set(looks[1].decode().split("|")) == set(json.loads("[%s]" % same[1].decode())), (looks, same))
+ok("4. a window that the person closes isn't taken for one that fell over", soon(lambda: not os.path.exists(U._here("watching"))) and which(d, real=True) == V2)
+V4 = "9.0.4"
+files = numbered(ORION, V4)
+x = b"    SU.closed()"
+ok("4. (the window's program says when it was closed)", files["app/Orion.pyw"].count(x) == 1)
+files["app/Orion.pyw"] = files["app/Orion.pyw"].replace(x, b"    os._exit(5)\n" + x)
+ZIP[V4] = PACK(files, V4, "0" * 40, 1798761600)
+hub.release(V4, ZIP[V4])
+w(U._here("look.json"), "{}")
+got = press("orion_install", 4)
+ok("4. the real Orion falls over after its window has opened: the one before is back", [x[1] for x in got] == [V2, True, V4, V2] and "ended by itself" in (got[3][3] or "") and which(d, real=True) == V2 and not left(U),
+   (got, which(d, real=True), left(U)))
+me = U._lock(0)
+w(U._here("ready.json"), "{}")
+link = "gta6mods://install/abc123"
+p = subprocess.Popen([U._python(w=True), os.path.join(d, "app", "Orion.pyw"), link])
+soon(lambda: sign("#32770"), 60)
+box = sign("#32770", close=True)
+p.wait(60)
+me.close()
+got = press(None, 2)
+ok("10. a link from gta6-mods.fr that came during an update gets into the next window", "being updated" in (box or "") and got[0] == ["links", [link]], (box, got))
+ok("and still nothing went out to the internet", not LEAKS and not [x for x in got if x[0] == "window" and x[-1]], (LEAKS, got))
 
 print("%d checks, %d failed" % (n, bad))
 sys.exit(bool(bad))

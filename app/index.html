@@ -109,7 +109,7 @@ details.notes{grid-column:1/-1;margin-top:2px} details.notes summary{color:var(-
 .big .tile .v{font-size:30px;font-weight:700;line-height:1.1} .big .tile .k{color:var(--muted);font-size:12.5px}
 .alert{border-radius:10px;padding:12px 14px;margin:12px 0;border:1px solid}
 .alert.warn{background:rgba(255,180,84,.08);border-color:#5a4520} .alert.good{background:rgba(122,212,138,.07);border-color:#244a2e}
-.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px} .cnfline{display:flex;gap:10px;align-items:center;margin-top:8px} .cnfline button{flex:none}
 .setting{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)} .setting:last-child{border-bottom:0}
 .setting .txt{flex:1} .setting .txt div{color:var(--muted);font-size:12.5px}
 .switch{position:relative;width:40px;height:22px;flex:0 0 auto;margin-top:2px}
@@ -251,6 +251,7 @@ const mainName = () => (S.updates && S.updates.main_name) || "your main launcher
 const lName = () => (shownL() || {}).name || mainName();
 const inL = () => multi() ? " in " + lName() : "";                                 // " in Tequila", or nothing with one launcher
 const needL = () => (shownL() || {}).need || "";                                   // why no mod would start in it (CNF without a mod loader)
+const partUps = () => +(((shownL() || {}).setup || {}).button === "Update");   // a newer version of what starts CNF's mods: counts as one
 const closeFirst = () => S.gameName ? "Close " + S.gameName + " first" : "Close the game first";
 function lColor(l){
   const known = x => LCOL[String(x.id).toLowerCase()] || LCOL[String(x.name).toLowerCase()];
@@ -259,7 +260,7 @@ function lColor(l){
 function launcherBar(){
   return multi() ? `<div class="lseg" role="group" aria-label="Whose mods to show">${launchers().map(l => {
     const on = l.id === (S.using ? S.wantL : S.updates.launcher), run = S.gameName !== undefined ? S.game && S.gameName === l.name : l.running;
-    return `<button class="${on ? "on" : ""}" style="--c:${lColor(l)}" data-act="launcher" data-id="${esc(l.id)}" aria-pressed="${on}" title="${esc((on ? "Showing " : "Show ") + l.name + "'s mods" + (l.folder ? "\n" + l.folder : ""))}">${on && S.using ? '<span class="spin"></span>' : ""}<b>${esc(l.name)}</b><small>${esc(l.version || "")}</small>${run ? '<span class="run" role="img" aria-label="running" title="Running now"></span>' : ""}<small class="cnt">${l.parked ? "all off" : l.need ? "no loader" : esc(l.on ?? 0) + " on"}</small></button>`; }).join("")}</div>` : "";
+    return `<button class="${on ? "on" : ""}" style="--c:${lColor(l)}" data-act="launcher" data-id="${esc(l.id)}" aria-pressed="${on}" title="${esc((on ? "Showing " : "Show ") + l.name + "'s mods" + (l.folder ? "\n" + l.folder : ""))}">${on && S.using ? '<span class="spin"></span>' : ""}<b>${esc(l.name)}</b><small>${esc(l.version || "")}</small>${run ? '<span class="run" role="img" aria-label="running" title="Running now"></span>' : ""}<small class="cnt">${l.parked ? "all off" : l.need ? "not set up" : esc(l.on ?? 0) + " on"}</small></button>`; }).join("")}</div>` : "";
 }
 function renderLaunch(){   // the switch, its colour and the footer button; keeps the keyboard focus on the switch
   const el = $("#tab-updates"), bar = $("#lbar"), l = launchers().find(x => x.id === (S.using ? S.wantL : S.updates.launcher));
@@ -301,7 +302,7 @@ async function launcherDo(fn, ...args){   // copy or switch off/on in the launch
   S.toggling = true; renderUpdates();
   const r = await call(fn, ...args);
   S.toggling = false;
-  if(r){ toast(r.msg, r.ok ? "good" : "bad", r.ok ? 5000 : 10000); setUpdates(r.updates); }
+  if(r){ toast(r.msg, r.ok ? "good" : "bad", Math.max(r.ok ? 5000 : 10000, r.msg.length * 50)); setUpdates(r.updates); }   // (long enough to read it)
   renderUpdates();
 }
 function launcherAct(d){
@@ -325,12 +326,18 @@ function parkedBanner(){
   return `<div class="alert warn"><b class="up">All of ${esc(l.name)}'s mods are switched off.</b> <span class="note">Nothing was deleted.</span><div class="btns"><button class="primary" data-act="unpark-all" title="${esc(S.game ? closeFirst() : `Switch ${l.name}'s mods back on`)}" ${locked()}>Put them back</button></div></div>`;
 }
 
-function loaderBanner(){   // CNF starts no mods by itself: what is missing, or which loader is there and what to look out for
-  const l = shownL(); if(!l || l.need === undefined || l.parked) return "";
-  const look = (l.look || []).map(t => `<div class="note">${esc(t)}</div>`).join(""), parts = l.parts || [];
-  if(l.need) return `<div class="alert warn"><b class="up">No mod starts in ${esc(l.name)} yet.</b> <span class="note">${esc(l.need)}</span>${look}<div class="btns"><a href="${esc(l.page)}">Open cnf-loader's page</a></div></div>`;
+function loaderBanner(){   // CNF starts no mods by itself: the press that puts in what starts them, what is there, and the way back (cnf_setup.py)
+  const l = shownL(); if(!l || !l.setup || l.parked) return "";
+  const s = l.setup, note = t => t ? `<div class="note">${esc(t)}</div>` : "", look = l.look.map(note).join("");
+  const line = (c, cls = "", act = "cnf-setup") => `<div class="cnfline"><button class="${cls}" data-act="${act}" data-which="${esc(c.which || "")}" data-what="${esc(c.what || "")}" title="${esc(S.game ? closeFirst() : c.no || "")}" ${c.no ? "disabled" : locked()}>${esc(c.button)}</button>${note([c.text, c.no].filter(Boolean).join(" "))}</div>`;
+  const more = s.undo.map(u => line(u, "small ghost", "cnf-undo")).join("") + (s.other ? line(s.other, "small ghost") : "");
+  const kero = s.kerosene ? line(s.kerosene, "small") : "";   // (only when something starts the mods already)
+  const press = (s.choices.length ? note(s.text) + s.choices.map(c => line(c)).join("") : s.button ? line(s, s.which && s.button !== "Put it right" ? "small" : "primary") : "") + kero
+    + `<span class="prog" id="prog-launcher">${S.toggling ? esc(S.progress.launcher || "") : ""}</span>${s.error ? `<div class="cnfline note">The newest versions couldn't be looked up. ${esc(s.error)}</div>` : ""}
+    <details class="notes"><summary>${s.undo.length ? "Take it out again, and more" : "More"}</summary>${more}<div class="note" style="margin-top:8px"><a href="${esc(l.page)}">cnf-loader's page</a> has the list of mods that were tried in CNF.</div></details>`;
+  if(l.need) return `<div class="alert warn"><b class="up">${esc(s.head)}</b>${look}${press}</div>`;
   return (look ? `<div class="alert warn"><b class="up">Look out in ${esc(l.name)}:</b>${look}</div>` : "")
-    + `<div class="note" style="margin:0 2px 10px">${esc(l.name)}'s mods are started by ${esc(parts[0])}.${parts.length > 1 ? ` Also there: ${esc(parts.slice(1).join(", "))}.` : ""}</div>`;
+    + `<div style="margin:0 2px 10px"><div class="note">${esc(l.name)}'s mods are started by ${esc(s.parts[0])}.${s.parts.length > 1 ? ` Also there: ${esc(s.parts.slice(1).join(", "))}.` : ""}</div>${press}</div>`;
 }
 
 // ------------------------------------------------------------------ tabs
@@ -568,15 +575,17 @@ function renderUpdates(){
   if(!u){ el.innerHTML = h + '<div class="empty">Loading...</div>' + watchForm(); return badges(); }
   if(S.folders && S.folders.first_run) h = setupBanner() + h;
   h = bar + h; const rows = rowsNow();
+  const first = needL() ? loaderBanner() : "";   // (before mods can start at all, this comes first)
+  h += first;
   if(!u.rows.length) h += '<div class="empty" style="margin-bottom:12px">No mods on your list yet. Install one with <b>Install a mod</b>, or watch one below to get told about its updates.</div>';
-  const ups = rows.filter(r => r.cls === "up" && (r.group === "on" || r.group === "app")), bad = rows.filter(r => r.cls === "bad");
+  const ups = rows.filter(r => r.cls === "up" && (r.group === "on" || r.group === "app")), bad = rows.filter(r => r.cls === "bad"), nUps = ups.length + partUps();
   const nOn = rows.filter(r => r.group === "on").length, nOff = rows.filter(r => r.group === "off").length, nAbs = side ? rows.filter(r => r.group === "absent").length : 0, nCopy = canCopy().length;
   h += `<div class="toolbar"><input type="text" id="mmQ" placeholder="Search your mods..." value="${esc(S.mq)}" style="width:240px">
     <label class="note">Sort <select id="mmSort">${SORTS.map(([k,l]) => `<option value="${k}" ${S.sort===k?"selected":""}>${l}</option>`).join("")}</select></label>
     <label class="note"><input type="checkbox" id="mmUps" ${S.onlyUps?"checked":""}> Only updates</label><span class="grow"></span>
     <span class="note">${nOn} ${needL() ? "there, not started" : "on"} · ${nOff} off${nAbs ? ` · ${nAbs} not in ${esc(lName())}` : ""}${S.game ? ' · <span class="up">close ' + esc(S.gameName || "the game") + ' to switch mods</span>' : ""}</span></div>`;
-  h += parkedBanner() + loaderBanner() + presetBar();
-  h += `<div class="summary">${ups.length ? `<b class="up">${ups.length} update${ups.length>1?"s":""} available</b>` : '<b class="ok">Everything you have is up to date</b>'}${bad.length ? ` <span class="bad">· ${bad.length} couldn't be checked</span>` : ""}${nCopy ? ` <span class="note">· ${nCopy} differ${nCopy > 1 ? "" : "s"} from ${esc(mainName())}'s copy</span>` : ""}${u.comparing ? ` <span class="note">· <span class="spin"></span>still comparing files with ${esc(mainName())}'s copies</span>` : ""}</div>`;
+  h += parkedBanner() + (first ? "" : loaderBanner()) + presetBar();
+  h += `<div class="summary">${nUps ? `<b class="up">${nUps} update${nUps>1?"s":""} available</b>` : '<b class="ok">Everything you have is up to date</b>'}${bad.length ? ` <span class="bad">· ${bad.length} couldn't be checked</span>` : ""}${nCopy ? ` <span class="note">· ${nCopy} differ${nCopy > 1 ? "" : "s"} from ${esc(mainName())}'s copy</span>` : ""}${u.comparing ? ` <span class="note">· <span class="spin"></span>still comparing files with ${esc(mainName())}'s copies</span>` : ""}</div>`;
   if(carsLost() && !side) h += `<div class="alert warn"><b class="bad">Vodka lost car support.</b> <span class="note">A Vodka update rebuilt it without the car-pack feature, so ${S.cars.packs.map(esc).join(", ")} ${S.cars.packs.length>1?"show their stock cars":"shows the stock car"} in game.</span><div class="btns">${carsBtn(false)}</div></div>`;
   h += (multi() ? '<div class="lline"></div>' : "") + '<div id="mmList"></div>' + (side && u.hidden_note ? `<div class="note" style="margin:14px 2px 0">${esc(u.hidden_note)}</div>` : "");
   el.innerHTML = h + (side ? `<div class="note" style="margin:10px 2px">These switches only change ${esc(lName())}: ${esc(mainName())}'s mods stay as they are. Switching a mod off deletes nothing. Switching on one that ${esc(lName())} doesn't have copies it from ${esc(mainName())}. New mods and updates go into ${esc(mainName())}'s library. To uninstall a mod, switch to ${esc(mainName())} at the top.</div>`
@@ -934,10 +943,11 @@ async function setSetting(k, v){ await call("set_setting", k, v); S.settings[k] 
 // ------------------------------------------------------------------ Orion itself: a newer version of it, and the way back (self_update.py)
 const WAITS = {updates: "the update check", mods: "the search for new mods", runners: "the runner news check", install: "the download or install", launcher: "the launcher change", toggle: "the mod switch",
                loader: "the loader update", vodka_cars: "the Vodka rebuild", compare: "the file comparison", "badge textures": "the badge textures", "kerosene previews": "Kerosene's previews"};
-const READS = /^(load|manager|failed|ach|car_thumb|vodka_cars_status|source_options|download_arrived|orion_\w+)$/;   // calls that change nothing
-function orionWait(){   // why Orion can't be updated right now: it restarts, so nothing else may be running
+const READS = /^(load|manager|failed|ach|car_thumb|vodka_cars_status|source_options|download_arrived|refresh_\w+|orion_\w+)$/;   // calls that change nothing
+const LOOKS = /^(updates|mods|catalog|runners|compare)$/;   // jobs that only look for something: the update ends them, it doesn't wait for them (_job in Orion.pyw)
+function orionWait(){   // why Orion can't be updated right now: it restarts, so nothing that changes something may be running
   if(S.awaitDl) return `Orion is waiting for ${S.awaitDl.name} in Downloads. Finish that first, or stop waiting.`;
-  const j = S.busy.concat(S.jobs)[0] || (S.instBusy || (S.links || []).length ? "install" : S.toggling ? "toggle" : S.using || S.lBusy ? "launcher" : S.calls.find(c => !READS.test(c)));
+  const j = S.busy.concat(S.jobs).find(x => !LOOKS.test(x)) || (S.instBusy || (S.links || []).length ? "install" : S.toggling ? "toggle" : S.using || S.lBusy ? "launcher" : S.calls.find(c => !READS.test(c)));
   return j ? `Wait for ${WAITS[j] || "what Orion is doing"} to finish.` : "";
 }
 function orionLock(){   // the buttons that end in a restart are off meanwhile, with the reason as their tooltip
@@ -1054,7 +1064,7 @@ async function orionAct(what){
 
 // ------------------------------------------------------------------ badges, header, footer
 function badges(){
-  const ups = S.updates ? rowsNow().filter(r => r.cls === "up" && (r.group === "on" || r.group === "app")).length : 0;
+  const ups = S.updates ? rowsNow().filter(r => r.cls === "up" && (r.group === "on" || r.group === "app")).length + partUps() : 0;
   const mods = S.mods ? S.mods.items.filter(x => x.unread && !x.hidden_by_you && x.cat === "gameplay").length : 0;
   const run = S.runners ? S.runners.runners.filter(x => x.unread).length : 0;
   const ach = S.ach && (S.ach.bursts||[]).some(b => !b.ignored);
@@ -1096,6 +1106,8 @@ async function act(b){
     case "open-path": { const r = await call("open_path", d.which); if(r && !r.ok) toast(r.msg, "bad"); return; }
     case "launcher": return useLauncher(d.id);
     case "l-main": case "l-undo": case "l-folder": case "l-remove": case "l-guess": case "l-cancel": case "l-add": return launcherPick(d);
+    case "cnf-setup": S.progress.launcher = "Starting..."; return launcherDo("cnf_setup", d.which);
+    case "cnf-undo": { const u = shownL().setup.undo.find(x => x.what === d.what); return u && confirm(`${u.button}?\n\n${u.text}`) ? launcherDo("cnf_undo", u.what) : undefined; }
     case "copy-one": case "copy-all": case "park-all": case "unpark-all": if(S.game) return toast(closeFirst() + ".", "warn"); return launcherAct(d);
     case "watch": {
       const link = $("#watchLink").value.trim(), name = $("#watchName").value.trim();
@@ -1400,6 +1412,7 @@ async function poll(){
           await loadFailed(); runInst(() => call("install_inspect", f.path)); } } }
   }
   document.querySelectorAll("#prog-vodka_cars").forEach(pv => pv.textContent = p.progress.vodka_cars || "");
+  const pl = $("#prog-launcher"); if(pl && S.toggling) pl.textContent = p.progress.launcher || "";
   const pi = $("#prog-install"); if(pi && S.instBusy) pi.innerHTML = '<span class="spin"></span>' + esc(p.progress.install || "Working...");
   const rl = p.rate.github_remaining;
   $("#rate").textContent = rl == null ? "" : `GitHub: ${rl} checks left this hour` + (rl < 15 && p.rate.github_reset ? ` (resets ${new Date(p.rate.github_reset*1000).toLocaleTimeString([], {hour:"numeric",minute:"2-digit"})})` : "");

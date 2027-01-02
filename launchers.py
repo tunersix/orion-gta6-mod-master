@@ -293,10 +293,11 @@ class Launcher:
         return CNF.why_not(self.home, files) if self.bare and not self.parked else ""
 
     def warn(self, m, files, version=None):
-        """What is known to go wrong with a mod here (version: of its copy here; else the main launcher's counts)."""
+        """What is known about a mod here (version: of its copy here; else the main launcher's counts)."""
         if not self.bare:
             return []
-        return CNF.warn(self.home, m["name"], [r for r, _, _ in files], version or T.installed_version(m["installed"], self.main)[0] or "", self.path)
+        return CNF.warn(self.home, m["name"], [r for r, _, _ in files], version or T.installed_version(m["installed"], self.main)[0] or "", self.path,
+                        T.repo_page(m.get("source") or {}))
 
     def left_out(self, files):
         """Which of its files nothing there starts, in words."""
@@ -366,11 +367,11 @@ class Launcher:
                 left = self.left_out(files)
                 if need or left:
                     r.update(status="not started by %s" % self.name, cls="watch", can_copy=False)
-                    said += left
+                    said = left + said
                 status, say = T.viper_says(m, self.paths, main or "")
                 said.append(say)
                 r.update({"status": status, "cls": "watch"} if status and r["cls"] != "up" else {})
-            r["note"] = "; ".join([x for x in [r["note"]] if x] + [x for x in said if x and x not in r["note"]])
+            r["note"] = "; ".join([x for x in [r["note"]] if x] + [x for x in said if x and x not in r["note"]]).replace(".; ", ". ")
             out.append(r)
         note = "%d car pack%s: managed in %s only." % (cars, "" if cars == 1 else "s", self.main_name) if cars else ""
         return out, note

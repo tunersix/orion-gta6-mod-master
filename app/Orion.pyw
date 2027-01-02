@@ -24,6 +24,7 @@ import self_update as SU  # noqa: E402
 SU.at_start()   # takes back an update of Orion that was cut off, and lets no second Orion start while its files are being swapped
 import gta6tools as T  # noqa: E402
 import launchers as L  # noqa: E402
+import cnf_setup as CS  # noqa: E402
 import webview  # noqa: E402
 try:  # Kerosene spawner pictures of the switched-on car packs (kerosene_previews.py beside gta6tools.py)
     import kerosene_previews as KP  # noqa: E402
@@ -188,14 +189,16 @@ class Api:
         return {"ok": False, "msg": why} if why else None
 
     def _job(self, name, fn):
-        """One of each kind at a time. Orion's own update ("orion") runs alone: not beside another job, and none starts until it's done."""
+        """One of each kind at a time. Orion's own update ("orion") runs alone: none starts until it's done, and it doesn't start beside another one. Only
+        those that look for something don't keep it waiting (the first search for new mods takes a minute): it ends them, as closing the window does."""
         with self._lock:
+            others = self._busy - {"updates", "mods", "catalog", "runners", "compare"}   # (LOOKS in index.html has the same)
             if name in self._busy:
                 return {"error": "Already running."}
             if "orion" in self._busy:
                 return {"error": "Orion is updating itself."}
-            if name == "orion" and self._busy:
-                return {"error": "Orion is still busy (%s). Try again when that's done." % ", ".join(sorted(self._busy))}
+            if name == "orion" and others:
+                return {"error": "Orion is still busy (%s). Try again when that's done." % ", ".join(sorted(others))}
             self._busy.add(name)
         try:
             return fn(lambda m: self._progress.__setitem__(name, m))
@@ -287,7 +290,13 @@ class Api:
         return out
 
     def refresh_updates(self):
-        return self._job("updates", lambda p: (T.check_updates(p), self._view())[1])
+        def look(p):
+            home = T.cnf_home(T.load_tracked()["paths"])
+            if home:   # what starts the mods in CNF, and the list of those that work there. First, because the mods can use up GitHub's 60 answers an hour
+                CS.state(home)
+            T.check_updates(p)
+            return self._view()
+        return self._job("updates", look)
 
     def refresh_mods(self):
         r = self._job("mods", lambda p: (T.find_mods(p), T.mods_view())[1])   # the view inside the job: its errors are logged too
@@ -349,7 +358,7 @@ class Api:
         who = L.current() or (L.main() if main else None)
         if not who:
             return {"ok": False, "msg": "This is the main launcher.", "updates": self._view()}
-        r = self._job("launcher", lambda p: fn(who))
+        r = self._job("launcher", lambda p: fn(who, p))
         r = r if "error" not in r else {"ok": False, "msg": r["error"]}
         log("%s %s: %s" % (who.name, what, r["msg"]))
         r["updates"] = self._view()
@@ -362,13 +371,19 @@ class Api:
         return r
 
     def launcher_copy(self, name):
-        return self._launcher_do("copy " + str(name), lambda w: w.copy(name))
+        return self._launcher_do("copy " + str(name), lambda w, p: w.copy(name))
 
     def launcher_copy_all(self):
-        return self._launcher_do("copy all", lambda w: w.copy_all())
+        return self._launcher_do("copy all", lambda w, p: w.copy_all())
 
     def launcher_all(self, on):
-        return self._launcher_do("all mods " + ("on" if on else "off"), lambda w: w.set_all(bool(on)), main=True)
+        return self._launcher_do("all mods " + ("on" if on else "off"), lambda w, p: w.set_all(bool(on)), main=True)
+
+    def cnf_setup(self, which=""):   # what starts the mods in CNF: one press puts it in or updates it, and another takes it out
+        return self._launcher_do("set up", lambda w, p: CS.setup(w.home, which, p), main=True)
+
+    def cnf_undo(self, what=""):
+        return self._launcher_do("taken back", lambda w, p: CS.undo(w.home, str(what or ""), p), main=True)
 
     # ---- Settings > Launchers: which one is the main one, and launchers Orion doesn't know by itself
     def _launchers_job(self, what, fn):
@@ -954,6 +969,7 @@ def main():
     for sub in ("Cache", "Code Cache"):
         shutil.rmtree(os.path.join(T.STATE, "webview", "EBWebView", "Default", sub), ignore_errors=True)
     webview.start(private_mode=False, storage_path=os.path.join(T.STATE, "webview"))
+    SU.closed()   # the person closed the window (an end without this, right after an update, brings the version before back)
 
 
 if __name__ == "__main__":

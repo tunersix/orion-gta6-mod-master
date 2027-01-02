@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.4.0 (2027-01-02)
+
+- Mods for CNF at one press. CNF starts no mods by itself, so the top of My mods has a button for it now: Orion gets cnf-loader and VISE from
+  their own GitHub releases, checks both (GitHub's checksum, each project's own list, and Orion's safety check) and puts them beside
+  `cnf.exe`. All of it goes in or nothing, with CNF closed, and what was there is copied into your Backups folder first.
+- **Add Kerosene** in the same place gets the mod menu with the ViceHook it needs, and Orion's own CNF mod starter. With that one VISE can
+  stay on beside Kerosene. Kerosene settings that you changed are never replaced.
+- The same place says when there's a newer cnf-loader, VISE, starter or Kerosene, which counts as an update. It takes everything out again,
+  or only Kerosene, or undoes the last change.
+- CNF's DLC pack and cnf-loader are files of the same name, so only one of them can be there. With the DLC pack in, Orion asks: cnf-loader,
+  and the pack goes to your Backups folder, or the CNF mod starter, and the pack stays. The starter has releases of its own in this project.
+- Each mod in CNF says what cnf-loader's page knows about it: works, seen by players, needs its own installer and what to choose there, or
+  doesn't work. Orion reads that list at most once a day. A mod that isn't started says why first.
+- Mods made for ViceHook go into CNF's plugins folder when VISE is there without the real ViceHook, because VISE starts them only from there.
+- Mods that are a VISE package (a folder with `vise.mod.json`, like Parq and Superhuman) can be installed in every launcher with VISE. They go
+  to `packages\<id>`.
+- cnf-loader 0.3.7 is known, and the version of a newer one is read from its file where it has one.
+- Orion's own update: a small window says what goes on. If a new version crashes within a minute after its window has opened, the one before
+  comes back and says why. Both count from the update after this one, because 1.3.1 still puts this one in.
+- Update now no longer waits for the first search for new mods, and Install with 6Mods pressed during an update isn't lost: the next window
+  gets it.
+- A full drive or a locked file no longer keeps Orion from opening when a message waits, and a good update isn't taken back because of one.
+  If a file of the backup is missing, Orion keeps the new version or says what to do. A folder path that is too long is said in plain words.
+- Of the backups of Orion itself the newest two stay. One with something of yours in it is never removed.
+- `tests/cnf_setup_test.py`: checks for the CNF part on made-up folders, with a pretend GitHub on your own PC.
+
 ## 1.3.1 (2027-01-01)
 
 - Orion updates itself from this project's releases. It looks when it opens and while it stays open, at most every 6 hours, shows what's new,
