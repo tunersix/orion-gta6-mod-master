@@ -57,6 +57,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:   # (run with py -I, or loaded by its path, this file doesn't find the ones beside it)
+    sys.path.append(HERE)
+import cnf_launcher as CNF  # noqa: E402
 DATA = os.path.abspath(os.environ.get("ORION_HOME") or HERE)   # where your own data lives (never in the code folder's git)
 TRACKED = os.path.join(DATA, "tracked.json")
 STATE = os.path.join(DATA, "state")
@@ -70,7 +73,7 @@ RUNNERS_CACHE = os.path.join(STATE, "runners.json")
 SEEN_RUNNERS = os.path.join(STATE, "seen-runners.json")
 SETTINGS = os.path.join(STATE, "settings.json")
 GOOD = os.path.join(STATE, "achievements-good.txt")
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 UA = "Orion/%s (mod update checker)" % VERSION   # generic: no personal contact details
 GTAHUB = "https://git.gtahub.st"
 GTA6FR = "https://gta6-mods.fr"  # a WordPress mod site: its REST list of mods, and each mod's page for the version
@@ -383,7 +386,7 @@ def process_names():
     return names
 
 
-RUNNER_EXES = ("vodka.exe", "vodka-continued.exe", "tequila.exe", "tequila-native.exe", "darner.exe")   # every program name that means "the game is running"
+RUNNER_EXES = ("vodka.exe", "vodka-continued.exe", "tequila.exe", "tequila-native.exe", "darner.exe", "cnf.exe")   # every program name that means "the game is running"
 
 
 def game_running():
@@ -580,15 +583,22 @@ def _lc_ld(t):
 
 
 def _lc_releases(path):
-    """libertycity.net: the file page's name (which carries the version) and its date, as one release."""
+    """libertycity.net: one release from the file page: its version, or the day its file was uploaded."""
     page = "%s/files/gta-6/%s.html" % (LC, path)
     t = http_get(page, accept="text/html")
     app = next((x for x in _lc_ld(t) if x.get("@type") == "SoftwareApplication"), None)
     if not app:
         return []
     name = app.get("name") or path
-    ver = pick(r"(?i)\bv?(\d+(?:\.\d+)+[a-z]?)\s*$", name)
-    date = app.get("dateModified") or app.get("datePublished")
+    # the version: at the end of the name, in the page's own list of versions, in brackets in the name, or in the name of
+    # the zip its steps mention. Without one the day the file was uploaded, not the page's date: that also changes when
+    # only the text was edited.
+    listed = [v for v in re.findall(r'"[vV]?\.?\s?(\d+(?:\.\d+)+[a-z]?)"', pick(r'"versions":\[([^\]]*)\]', t) or "")]
+    ver = (pick(r"(?i)\bv?(\d+(?:\.\d+)+[a-z]?)\s*$", name) or (max(listed, key=nums) if listed else None)
+           or pick(r"(?i)\bv(\d+(?:\.\d+)+[a-z]?)\s*\)", name) or pick(r"(?i)[\w-]-v(\d+(?:\.\d+)+)\.(?:zip|rar|7z)\b", t))
+    sent = pick(r"_(1[789]\d{8})_\d+\.(?:zip|rar|7z)\b", t)
+    date = (dt.datetime.fromtimestamp(int(sent), dt.timezone.utc).strftime("%Y-%m-%d") if sent
+            else app.get("dateModified") or app.get("datePublished"))
     return [{"tag": ver or (date or "?")[:10], "title": name, "url": page, "date": date, "prerelease": False,
              "notes": html_to_text(app.get("description") or ""), "repos": repo_links(t)}]
 
@@ -598,7 +608,7 @@ def _gta6fr_releases(slug):
     page = "%s/en/%s/" % (GTA6FR, slug)
     raw = http_get(page, accept="text/html")
     text = html_to_text(raw)
-    ver = pick(r"\bVersion\s+([0-9][0-9A-Za-z.\-]*)", text)
+    ver = pick(r"\bVersion\s+[vV]?\.?\s?([0-9][0-9A-Za-z.\-]*)", text)  # "V3.9" too
     date = pick(r"\bUpdated\s+(\d{4}-\d{2}-\d{2})", text) or pick(r"\bPublished\s+(\d{4}-\d{2}-\d{2})", text)
     title = slug.replace("-", " ").title()
     try:
@@ -960,7 +970,9 @@ def load_tracked():
 #   maps    other mod paths that belong somewhere else in it (the longest match wins)
 #   park    what is renamed to switch every mod of it off at once: (off name, on name)
 #   cache   it keeps decoded game files in cache\dstorage, stale once a mod that changes them changes (None: if the folder's there)
-#   like    a launcher it's the same as: mods made for that one work in it
+#   like    a launcher it's the same as, or close to: mods made for that one work in it
+#   sub     its program is in this folder of its own one, and that folder is its home here (CNF: bin)
+#   bare    it starts no mods by itself: they need a mod loader of their own beside its program (CNF, see cnf_launcher.py)
 # Another launcher is one more entry here, or one added in Settings > Launchers (tracked.json, "launchers": {"<id>": {...}}).
 # On this PC: paths["main"] is the main one's id, paths["<id>"] a launcher's home, paths["<id>_mods"] its .dll mods folder
 # when that's outside home (Vodka's LARP_MODS_DIR). runner and larp_mods follow the main one.
@@ -974,6 +986,9 @@ LAUNCHERS = {
                "maps": {r"{runner}\mods\stream": r"native\mods\stream", r"{runner}\mods\mtx-radio": r"native\mods\mtx-radio",
                         r"{runner}\mods\bluetooth-plus": r"native\mods\bluetooth-plus"},
                "park": [("mods.off", "mods"), (r"native\xinput1_4.dll.off", r"native\xinput1_4.dll")]},
+    "cnf": {"name": "CNF", "exe": "cnf.exe", "sub": "bin", "bare": True, "like": "tequila", "loader": CNF.CORE, "cache": False,   # (VISE's core:
+            # cnf-loader starts that file, and VISE's own xinput1_4.dll does nothing without it, so it's VISE's switch with either)
+            "park": [("mods.off", "mods"), ("vise_core.dll.off", "vise_core.dll"), ("xinput1_4.dll.off", "xinput1_4.dll")]},
 }
 PLACES = ("mods", "asi", "vise", "loader")   # what a launcher added by hand can keep somewhere of its own
 _KNOWN, _WHERE = {}, {}
@@ -1025,6 +1040,11 @@ def launchers():
         every = {i: _launcher(k) for i, k in LAUNCHERS.items()}
         for i, k in (own.items() if isinstance(own, dict) else ()):
             k = dict(LAUNCHERS.get(i) or {}, **k) if isinstance(k, dict) else {}
+            bare = next((j for j, x in LAUNCHERS.items() if x.get("bare") and x["exe"] == str(k.get("exe")).lower()), None)
+            if bare:   # added by hand before Orion knew it: its places are known now, and it isn't listed twice
+                k = dict(LAUNCHERS[bare], name=LAUNCHERS[bare]["name"] if (k.get("name") or bare).lower() == bare else k["name"])
+                if i != bare:
+                    every.pop(bare, None)
             if k.get("exe"):
                 every[i] = _launcher(dict(k, name=k.get("name") or i, custom=i not in LAUNCHERS))
         _KNOWN.update(key=key, all=every)
@@ -1045,6 +1065,8 @@ class Where:
             self.maps = [(a, APART if a == "{larp_mods}" else b) for a, b in self.maps]
         self.depth = max(a.count("\\") for a, _ in self.maps) + 1
         self.away = [(off, on) for off, on in k["park"] if self._parked(off, on)]
+        if k.get("bare") and [on for _, on in self.away] == [k["loader"]]:   # only VISE is off there, by its own switch
+            self.away = []
 
     def _parked(self, off, on):
         a, b = os.path.join(self.home, off), os.path.join(self.home, on)
@@ -1127,6 +1149,11 @@ def is_vodka(paths=None):
     return "vodka" in (lid, launchers()[lid].get("like"))
 
 
+def is_bare(paths=None):
+    """Does the main launcher start no mods by itself (CNF)? For a whole list ask once: it costs a look at tracked.json."""
+    return bool(launchers()[main_id(paths)].get("bare"))
+
+
 def launcher_paths(paths, lid, home):
     """These folders with that launcher as the main one: the engine's functions then work in it."""
     w = Where(lid, home, paths)
@@ -1158,6 +1185,22 @@ def closed(paths=None):
     paths = paths if paths is not None else load_tracked()["paths"]
     w = where(paths)
     return "All of %s's mods are switched off. Put them back first." % w.kind["name"] if w and w.away else ""
+
+
+def no_loader(paths, lid=None, home=None, files=()):
+    """Why no mod would start in a launcher (the main one, if none is named), or "". Only CNF needs a mod loader of its own.
+    files: names of files that are about to be switched on there (VISE's core makes VISE the loader)."""
+    lid, home = lid or main_id(paths), home or main_home(paths)
+    if not home or not (launchers().get(lid) or {}).get("bare") or Where(lid, home, paths).away:   # (all off: the loader may be, too)
+        return ""
+    return CNF.why_not(home, files)
+
+
+def cnf_home(paths):
+    """CNF's folder on this PC (the one with cnf.exe), or ""."""
+    import launchers as L
+    here = dict({main_id(paths): main_home(paths)}, **L.find(paths))
+    return next((h for i, h in here.items() if h and (launchers().get(i) or {}).get("bare")), "")
 
 
 def path_defaults():
@@ -1230,6 +1273,7 @@ PATH_FIELDS = {
     "tequila": ("Tequila folder", "Optional: a second launcher beside the runner above. The folder with tequila.exe; "
                                   "found by itself in the usual places. My mods then has a view for each launcher.", "dir"),
     "darner": ("Darner folder", "Optional: the same for Darner, the folder with darner.exe.", "dir"),
+    "cnf": ("CNF folder", "Optional: the same for CNF, its bin folder with cnf.exe. Mods need a mod loader there: CNF starts none by itself.", "dir"),
     "americas_exe": ("Americas Launcher", "Optional: AmericasLauncher.exe, for the header's Open Americas Launcher button.", "file"),
 }
 _downloads_cache = []
@@ -1258,6 +1302,13 @@ def downloads_dir():
     return expand("{downloads}", load_tracked()["paths"])
 
 
+def program_dir(v):
+    """The folder with a launcher's program, when the one above it was picked (CNF's program is in bin)."""
+    ks = launchers().values()
+    sub = next((k["sub"] for k in ks if k.get("sub") and os.path.isfile(os.path.join(v, k["sub"], k["exe"]))), "")
+    return os.path.join(v, sub) if sub and not any(os.path.isfile(os.path.join(v, k["exe"])) for k in ks) else v
+
+
 def check_path(key, value):
     """(state, message): state is "ok", "warn" (usable, but read the message) or "bad"."""
     v = (value or "").strip().strip('"')
@@ -1272,20 +1323,22 @@ def check_path(key, value):
         if key == "mod_backups" and os.path.isdir(os.path.dirname(v.rstrip("\\/")) or "."):
             return "warn", "Doesn't exist yet: it's made when a mod is first installed."
         return "bad", "That folder doesn't exist."
+    if key == "runner" or key in launchers():
+        v = program_dir(v)
     has = lambda *n: os.path.exists(os.path.join(v, *n))
     if key == "game":
         return ("ok", "Game files found.") if has("levels.rpf") else ("warn", "levels.rpf isn't in this folder: is it the game folder?")
     if key == "runner":
-        exe = next((k["exe"] for k in launchers().values() if has(k["exe"])), None)
+        lid, exe = next(((i, k["exe"]) for i, k in launchers().items() if has(k["exe"])), (None, None))
         if exe:
-            ver = file_version(os.path.join(v, exe))
-            return "ok", "%s found%s." % (exe, " (%s)" % ver if ver else "")
+            ver, need = file_version(os.path.join(v, exe)), no_loader({}, lid, v)
+            return "warn" if need else "ok", "%s found%s.%s" % (exe, " (%s)" % ver if ver else "", " " + need if need else "")
         exes = [f for f in os.listdir(v) if f.lower().endswith(".exe")][:3]
         return "warn", ("No launcher Orion knows is here (found %s). If it's one of these, add it in Settings > Launchers." % ", ".join(exes)
                         if exes else "No launcher here. Pick the folder with its program (for a Vodka build: target\\release).")
     if key in launchers():
-        exe = launchers()[key]["exe"]
-        return ("ok", exe + " found.") if has(exe) else ("bad", exe + " isn't in this folder.")
+        exe, need = launchers()[key]["exe"], no_loader({}, key, v)
+        return (("warn", exe + " found. " + need) if need else ("ok", exe + " found.")) if has(exe) else ("bad", exe + " isn't in this folder.")
     if key == "achievements_dir":
         return ("ok", "progress.txt found.") if has("progress.txt") else \
             ("warn", "No progress.txt yet: it appears once the game has run with the achievements mod.")
@@ -1319,8 +1372,9 @@ def detect_paths():
                 break
     if not run:   # another launcher Orion knows: <folder>\<its id>, there or in a runners folder
         local = os.environ.get("LOCALAPPDATA") or ""
-        spots = [os.path.join(a, i) for r in roots for a in (r, os.path.join(r, "runners")) for i in known] + \
-            [os.path.join(local, i + s) for i in known for s in ("-n", "") if local]
+        tops = [os.path.join(i, k.get("sub", "")).rstrip("\\") for i, k in known.items()]   # (CNF's program is in cnf\bin)
+        spots = [os.path.join(a, i) for r in roots for a in (r, os.path.join(r, "runners")) for i in tops] + \
+            [os.path.join(local, i) for i in [i + s for i in known for s in ("-n", "")] + tops if local]
         run = next((c for c in spots if any(os.path.isfile(os.path.join(c, k["exe"])) for k in known.values())), None)
         if run:
             found["runner"] = run
@@ -1397,6 +1451,7 @@ def set_path(key, value):
     v = (value or "").strip().strip('"')
     if v:
         v = os.path.normpath(os.path.abspath(os.path.expandvars(v)))
+        v = program_dir(v) if key == "runner" or key in launchers() else v
     state, msg = check_path(key, v) if v else ("ok", "Back to its default.")
     if state == "bad":
         return {"ok": False, "msg": "%s: %s Nothing saved." % (PATH_FIELDS[key][0], msg)}
@@ -1510,6 +1565,12 @@ def installed_version(spec, paths):
             return None, "not found", p
         v = (spec.get("known") or {}).get(_sha256(p))
         return (v, v, "") if v else (None, "?", "this file matches no release Orion knows")
+    if kind == "cnf_loader":  # cnf-loader's file beside cnf.exe, known by what is in it (CNF's DLC pack has the same file name)
+        home = cnf_home(paths)
+        a = CNF.avrt(os.path.join(home, "avrt.dll")) if home else None
+        if not a or a[0] != "cnf-loader":
+            return None, "not installed", ""
+        return (a[1], a[1], "") if a[1] else (None, "?", "its avrt.dll is from no release Orion knows (the newest one it knows is %s)" % max(CNF.LOADERS.values(), key=nums))
     if kind == "vcs_set":  # Vice City Studio's installed set: how many mods, by name
         ms = vcs_mods(paths)
         if not ms and not vcs_active(paths):
@@ -1648,11 +1709,13 @@ def compared(latest_v, inst_v, m, paths):
     return "up to date", "ok"
 
 
-def _row(m, paths, remote):
-    """One mod's row: what's on this PC (read now) and its newest release (from the last check)."""
+def _row(m, paths, remote, bare, need):
+    """One mod's row: what's on this PC (read now) and its newest release (from the last check). bare, need: is_bare(paths) and
+    no_loader(paths), asked once for the whole list."""
     spec = m.get("installed", {})
     inst_v, inst_label, note = installed_version(spec, paths)
-    state = mod_state(m, paths)
+    aside = disabled_files(m, paths) if bare else []
+    state = "off" if aside else mod_state(m, paths)
     if state == "off":
         inst_v = inst_v or spec.get("version") or spec.get("had")
         if "(off)" not in inst_label:
@@ -1729,6 +1792,22 @@ def _row(m, paths, remote):
             "car_pack": bool(car_kind), "car_kind": car_kind,
             "loader": bool(m.get("loader")), "can_revert": bool(m.get("loader")) and bool(_loader_backups(paths)),
             "folder": (main if os.path.isdir(main) else os.path.dirname(main)) if main else None}
+    said = []
+    if aside:   # (its files have cnf-loader's names for a mod that's off: switch it on before it's updated or uninstalled)
+        said.append("switched off by cnf-loader's own manager")
+        row.update(can_install=False, can_uninstall=False)
+    if bare and state and not m.get("app"):
+        said += CNF.warn(main_home(paths), m["name"], mod_files(m, paths), inst_v)
+        left = CNF.left_out(main_home(paths), _places(m, paths)) if state == "on" else []
+        if left or state == "on" and need:
+            row.update(status="not started by %s" % main_name(paths), cls="watch")
+        said += left + ([_partly_off(m, paths)] if state == "mixed" else [])
+    if state == "on":
+        status, say = viper_says(m, paths)
+        said.append(say)
+        if status and row["cls"] != "up":
+            row.update(status=status, cls="watch")
+    row["note"] = "; ".join([x for x in [row["note"]] if x] + [x for x in said if x and x not in row["note"]])
     if state != "on" and not m.get("app") and not works_in(m, main_id(paths)):   # made for another launcher: no switch and no Download here
         row["own"] = {k: row[k] for k in ("status", "cls", "note", "can_install")}   # (what a launcher it's for shows)
         row.update(only=True, status="not for %s" % main_name(paths), cls="watch", note=_not_here(m, paths), group="other",
@@ -1765,7 +1844,9 @@ def _manager_view():
                 data = load_tracked()
     except Exception:
         pass
-    rows = [_row(m, paths, remote.get(m["name"])) for m in data["mods"] if not _app_gone(m, paths)]
+    bare = is_bare(paths)
+    need = no_loader(paths) if bare else ""
+    rows = [_row(m, paths, remote.get(m["name"]), bare, need) for m in data["mods"] if not _app_gone(m, paths)]
     try:
         cars = cars_view(data, rows)
         vrows, vcars = _vcs_rows(data, rows)
@@ -2121,6 +2202,101 @@ def mod_state(m, paths):
     return "off" if stored else "missing"
 
 
+def mod_files(m, paths):
+    """The names of a mod's files: where it's on by its list, else from its kept copy."""
+    t = m.get("toggle") or {}
+    if t.get("files"):
+        return [os.path.basename(f) for f in t["files"]]
+    man = load_json(_manifest_path(m["name"]), None) if t.get("store") else None
+    return (man or {}).get("files") or (_store_files(expand(t["store"], paths)) if t.get("store") and not t.get("whole") else [])
+
+
+def _places(m, paths):
+    """Where the files of a mod that's in the main launcher belong, each with its full path (by its switch, or by the list of what went in)."""
+    t = m.get("toggle") or {}
+    if t.get("files"):
+        return [expand(f, paths) for f in t["files"]]
+    man = load_json(_manifest_path(m["name"]), None) if t.get("store") and not t.get("whole") else None
+    at = placer(t["dest"], paths) if man else None
+    return [at(f) for f in man["files"]] if man else []
+
+
+def disabled_files(m, paths, part=False):
+    """[(its name while it's off, its own name)] when cnf-loader's own manager switched this mod off. Only asked when CNF is the main
+    launcher. It isn't off while anything of it would still start. part: whatever that manager switched off, even if it isn't all of it."""
+    fs = _places(m, paths)
+    off = [(f + CNF.OFF, f) for f in fs if not exists(f) and exists(f + CNF.OFF)]
+    if part or not off:
+        return off
+    here = [f for f in fs if exists(f)]
+    return off if len(off) + len(here) == len(fs) and not any(f.lower().endswith((".dll", ".asi", ".luau", ".lua")) for f in here) else []
+
+
+def _partly_off(m, paths):
+    """Why a mod is half on, half off in CNF, if cnf-loader's own manager did it; else ""."""
+    off = [os.path.basename(a) for a, _ in disabled_files(m, paths, True)]
+    return "Some of its files were switched off by cnf-loader's own manager (%s): switch them on there." % ", ".join(off[:4]) if off else ""
+
+
+VIPER_NOTE = "It's made for VIper (github.com/viper-community/viper): only VIper's own loader starts it, no launcher does that by itself."
+VIPER_ELSEWHERE = ("It's made for VIper, and VIper is on this PC. Its usual install starts the mods in %LOCALAPPDATA%\\VIper\\mods, though, so this one's .dll "
+                   "has to be there too (see VIper's read-me).")
+
+
+@functools.lru_cache(maxsize=256)
+def _viper_table(path, size, mtime):
+    """Does a DLL export VIPER_LINK, the table that VIper's loader fills in the mods made for it? (Only its headers and its list of
+    exports are read. 32-bit and most .NET files have none: the game can't load those anyway.)"""
+    with open(path, "rb") as f:
+        def get(at, form):
+            f.seek(at)
+            return struct.unpack(form, f.read(struct.calcsize(form)))
+        try:
+            pe = get(60, "<I")[0]
+            sig, n, opt, magic = get(pe, "<4s2xH12xH2xH")
+            if sig != b"PE\0\0" or magic != 0x20B:
+                return False
+            parts = [get(pe + 32 + opt + 40 * i, "<4I") for i in range(n)]   # size in memory, address, size and place in the file
+            at = lambda a: next((a - v + p for m, v, r, p in parts if v <= a < v + max(m, r)), size)   # (an address in none of them: the file's end)
+            count, _, names = get(at(get(pe + 136, "<I")[0]) + 24, "<3I")
+            for a in get(at(names), "<%dI" % min(count, 5000)):
+                f.seek(at(a))
+                if f.read(11) == b"VIPER_LINK\0":
+                    return True
+        except struct.error:   # (the file ends before that)
+            pass
+    return False
+
+
+def is_viper(path):
+    try:
+        st = os.stat(path)
+        return _viper_table(path, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return False
+
+
+def viper_at(paths):
+    """Where VIper itself is: "here" when it's in the main launcher (it then starts the mods there), "own" when it's only in the folder its
+    installer makes, or "". Its viper_core.dll says so: it's always with the small file that starts it, or in a viper\\core folder there."""
+    has = lambda d: bool(d) and any(os.path.isfile(os.path.join(d, x, "viper_core.dll")) for x in ("", r"viper\core"))
+    if any(has(d) for d in (in_folder(paths, "larp_mods"), in_folder(paths, "runner", "mods"), main_home(paths))):
+        return "here"
+    local = os.environ.get("LOCALAPPDATA")
+    return "own" if local and has(os.path.join(local, "VIper")) else ""
+
+
+def viper_says(m, paths, path=""):
+    """(status, note) for a mod that only VIper can start; both "" for any other mod, and when VIper is there for it. path: its .dll, if
+    that isn't where the main launcher has it."""
+    if (m.get("installer") or {}).get("kind") != "vodka-dll":
+        return "", ""
+    path = path or expand((m.get("installed") or {}).get("path") or "", paths)
+    if not path.lower().endswith(".dll") or not is_viper(path):
+        return "", ""
+    return {"here": ("", ""), "own": ("", VIPER_ELSEWHERE)}.get(viper_at(paths), ("needs VIper", VIPER_NOTE))
+
+
 def _history(msg):
     os.makedirs(TOGGLES, exist_ok=True)
     with open(os.path.join(TOGGLES, "history.log"), "a", encoding="utf-8") as f:
@@ -2144,9 +2320,16 @@ def mod_set(name, on):
                                 + [m["toggle"].get("store", ""), m["toggle"].get("dest", "")]) if g), None)
     if gap:
         return {"ok": False, "msg": need_folder(gap)}
-    state = mod_state(m, paths)
+    bare = is_bare(paths)
+    need = no_loader(paths, files=[os.path.basename(f) for f in _places(m, paths)]) if on and bare else ""
+    if need:
+        return {"ok": False, "msg": "Nothing changed: " + need}
+    aside = disabled_files(m, paths) if bare else []   # switched off by cnf-loader's own manager: its files only have another name
+    state = "off" if aside else mod_state(m, paths)
     if state == want:
         return {"ok": True, "msg": "%s is already %s." % (name, want)}
+    if bare and state == "mixed" and _partly_off(m, paths):
+        return {"ok": False, "msg": "Nothing changed: %s is half on, half off. %s" % (name, _partly_off(m, paths))}
     if state not in ("on", "off"):
         return {"ok": False, "msg": "Nothing changed: %s's files look %s (some on, some off, or gone). Put them all back as .dll/.asi or all as .off by hand, then try again." % (name, state)}
     if on and not works_in(m, main_id(paths)):
@@ -2158,7 +2341,8 @@ def mod_set(name, on):
         return {"ok": False, "msg": "Nothing changed: the %s set is on, and %s would take over the same game reads. "
                                     "Turn the set off first." % (COMBO_NAME.lower(), name)}
     if on and name in SIGN_MODS:  # both rewrite the same city signs: one at a time
-        rival = next((x["name"] for x in data["mods"] if x["name"] in SIGN_MODS and x["name"] != name and mod_state(x, paths) != "off"), None)
+        rival = next((x["name"] for x in data["mods"] if x["name"] in SIGN_MODS and x["name"] != name and mod_state(x, paths) != "off"
+                      and not (bare and disabled_files(x, paths))), None)
         if rival:
             return {"ok": False, "msg": "Nothing changed: %s changes the same signs. Switch it off first (or use a preset)." % rival}
     if on:
@@ -2169,7 +2353,11 @@ def mod_set(name, on):
     done = []
     os.makedirs(TOGGLES, exist_ok=True)
     try:
-        if "files" in t:
+        if aside:
+            for a, b in aside:
+                os.replace(a, b)
+                done.append((a, b))
+        elif "files" in t:
             for f in (expand(x, paths) for x in t["files"]):
                 a, b = (f + OFF, f) if on else (f, f + OFF)
                 os.replace(a, b)
@@ -2242,6 +2430,11 @@ def mod_set(name, on):
         extra += " The %s set's add-on cars are gone with it until it's back on: sell them and save first next time." % COMBO_NAME.lower()
     if read_patch_fingerprint(paths)[0] != fp0:  # a read-patch mod changed, so the dstorage cache is stale
         extra += dstorage_sync(paths, why="%s %s" % (name, want))
+    if bare:
+        fs, ver, home = mod_files(m, paths), installed_version(m.get("installed") or {}, paths)[0], main_home(paths)
+        extra += CNF.empty_cache(fs) + ("".join(" " + x for x in CNF.warn(home, name, fs, ver) + CNF.left_out(home, _places(m, paths))) if on else CNF.garage(fs))
+    say = viper_says(m, paths)[1] if on else ""
+    extra += " " + say if say else ""
     return {"ok": True, "msg": "%s is %s. It takes effect next time the game starts.%s" % (name, want, extra)}
 
 
@@ -2304,10 +2497,10 @@ def _switchable(data=None):
     """{mod name: True/False} for every mod that can be switched and is cleanly on or off right now."""
     data = data or load_tracked()
     out = {}
-    lid = main_id(data["paths"])
+    lid, bare = main_id(data["paths"]), is_bare(data["paths"])
     for m in data["mods"]:
         if m.get("toggle"):
-            s = mod_state(m, data["paths"])
+            s = "off" if bare and disabled_files(m, data["paths"]) else mod_state(m, data["paths"])
             if s == "on" or s == "off" and works_in(m, lid):
                 out[m["name"]] = s == "on"
     return out
@@ -2391,6 +2584,9 @@ def preset_apply(name, on=None):
     now = on.switchable() if on else _switchable()
     want = {n: bool(v) for n, v in p.get("mods", {}).items() if n in now and now[n] != bool(v)}
     order = [n for n, v in want.items() if not v] + [n for n, v in want.items() if v]
+    need = no_loader(on.main, on.id, on.home) if on else no_loader(load_tracked()["paths"])
+    if need and any(want.values()):   # (said once, not for every mod)
+        return {"ok": False, "msg": "Nothing changed: " + need}
     done, failed = [], []
     for n in order:
         r = on.set(n, want[n]) if on else mod_set(n, want[n])
@@ -2523,6 +2719,10 @@ def watch_add(link, name=""):
         if src.get("github", "").lower() == LOADER_REPO.lower():  # the vicerpf_mods loader: Orion can update it in place
             entry = dict(_loader_new_entry(), source=src)
             name = entry["name"]
+        elif src.get("github", "").lower() == CNF.REPO:  # a part of CNF, not a mod: no switch, and its own manager updates it
+            name = "cnf-loader (starts the mods in CNF)"
+            entry.update(name=name, app=True, installed={"type": "cnf_loader"}, how_to_update="Its own manager (cnf-mods.exe) updates it. "
+                         "By hand: close CNF and put the release's avrt.dll beside cnf.exe.")
         data["mods"].append(entry)
         save_json(TRACKED, data)
     return {"ok": True, "msg": "Added %s%s." % (name, (" (newest: %s)" % rel["title"]) if rel else "")}
@@ -4176,6 +4376,8 @@ def loader_update(progress=None):
         cur = dll if dll and os.path.isfile(dll) else dll + OFF if dll and os.path.isfile(dll + OFF) else None
         if cur and _sha256(cur) == got:
             return {"ok": True, "msg": "You already have vicerpf_mods %s." % ver}
+        if cur and is_bare(paths) and CNF.made_for(cur) and not CNF.made_for(f_dll):
+            return {"ok": False, "msg": "Nothing changed: the vicerpf_mods.dll there is a build made for CNF, and release %s isn't." % ver}
         if game_running():
             return {"ok": False, "msg": "Close the game first: the loader is read when it starts."}
         old_v, target = _loader_swap(paths, f_dll, ver, "update from " + rel["html_url"])
@@ -4449,6 +4651,10 @@ def _plan(src, out, source, data):
         return {"ok": False, "msg": "There's nothing in it to install."}
     low = [f.lower() for f in files]
     base = {f.rsplit("/", 1)[-1] for f in low}
+    bare, known = is_bare(paths), base & set(SPECIAL)   # (known: a part of VISE and so on, named further down)
+    part = CNF.package(files, lambda f: os.path.join(root, *f.split("/")), bare and not known, cnf_home(paths) if "avrt.dll" in base else "")
+    if part or no_loader(paths):
+        return {"ok": False, "msg": part or "Not installed: " + no_loader(paths)}
     mans = [f for f in files + skipped if f.lower().rsplit("/", 1)[-1] == "patches.txt"]
     streams = [f for f in files + skipped if f.lower().rsplit("/", 1)[-1] == STREAM_MANIFEST]
     if streams:  # a full-detail car pack: carstream.json + stream\ files for the vicerpf_mods loader
@@ -4460,7 +4666,7 @@ def _plan(src, out, source, data):
         return _plan_car_pack(src, out, root, sorted(files + skipped), mans[0], source, data)
     for b, who in SPECIAL.items():
         if b in base:
-            return {"ok": False, "msg": "This is part of %s, which updates its own way: %s" % (who, _how(data, who))}
+            return {"ok": False, "msg": "This is part of %s, which updates its own way: %s%s" % (who, _how(data, who), CNF.VISE_BY if bare and who == "VISE" else "")}
     linux = [f for f in files if "/" in f and f.split("/")[0].lower() == "linux"]   # the same mod for Linux, in the same zip
     if linux and len(linux) < len(files):
         files, skipped = [f for f in files if f not in linux], skipped + linux
@@ -4546,6 +4752,9 @@ def _plan(src, out, source, data):
         s21 = _s21car_check(root, files, main, data)
         if s21:
             label, kind_note, extra = s21
+        elif any(is_viper(os.path.join(root, f)) for f in dll):
+            label, kind_note = "VIper mod (.dll)", VIPER_NOTE
+            extra = {"here": [], "own": [VIPER_ELSEWHERE]}.get(viper_at(paths), [VIPER_NOTE + " Without VIper it does nothing in the game."])
     name, version = _name_version(src)
     name, version = str(card.get("name") or name)[:60], str(card.get("version") or version or "")[:30] or None
     if not version:
@@ -4590,6 +4799,8 @@ def _plan(src, out, source, data):
                 prefix = os.path.relpath(dest, tdest).replace(os.sep, "/") + "/"
                 dest, dest_key = tdest, t["dest"]
             state = mod_state(target, paths)
+            if bare and state not in ("on", "off") and disabled_files(target, paths, True):
+                return {"ok": False, "msg": "%s was switched off by cnf-loader's own manager. Switch it on first, then update it." % target["name"]}
             if state not in ("on", "off"):
                 return {"ok": False, "msg": "%s's files look %s right now (some on, some off, or gone): sort that out by hand first." % (target["name"], state)}
             action, name, source = "update", target["name"], target.get("source") or source
@@ -4641,6 +4852,10 @@ def _plan(src, out, source, data):
     notes += extra
     g_notes, hold = loader_guard(root, files, data, target["name"] if target else None)  # loaders that switch others off
     notes += g_notes
+    if bare:
+        notes += CNF.warn(main_home(paths), name, files, version, lambda f: os.path.join(root, *f.split("/")))
+        notes += CNF.left_out(main_home(paths), [at(prefix + f) for f in files])
+        notes += [x for x in [CNF.empty_cache(files).strip()] if x]
     if skipped:
         notes.append("Left out: %s%s." % (", ".join(skipped[:6]), " and %d more" % (len(skipped) - 6) if len(skipped) > 6 else ""))
     return {"ok": True, "name": name, "version": version, "kind": kind, "hold": hold, "kind_label": label, "dest_key": dest_key,
@@ -4688,6 +4903,9 @@ def install_inspect(path, source=None, progress=None):
     path = (path or "").strip().strip('"')
     if not os.path.isfile(path):
         return {"ok": False, "msg": "File not found: " + path}
+    need = no_loader(load_tracked()["paths"])
+    if need and not re.match(r"(?i)avrt|cnf", os.path.basename(path)):   # (a loader itself is looked at, to say where it goes)
+        return {"ok": False, "msg": "Not installed: " + need}
     _clean_installs()
     sid = "%s-%s" % (dt.datetime.now().strftime("%Y%m%d-%H%M%S"), _slug(os.path.splitext(os.path.basename(path))[0])[:40])
     work = os.path.join(INSTALLS, sid)
@@ -4779,6 +4997,8 @@ def install_apply(sid, name=None, force=False):
                 len(padded), "" if len(padded) == 1 else "s")
         if r["ok"] and "moved aside" not in r["msg"] and dstorage_status(paths)["older_kept"] != kept0:   # switching it on did it
             r["msg"] += " Vodka's file cache was moved aside because the read-patch mods changed, so the first load takes longer."
+        if r["ok"] and is_bare(paths):
+            r["msg"] += CNF.empty_cache(plan["files"])
     if r["ok"]:
         shutil.rmtree(work, ignore_errors=True)
     return r
@@ -5540,6 +5760,9 @@ def source_options(name=None, link=None):
 def download_latest(name=None, link=None, progress=None, site=None):
     """Download the newest release of a mod on the list (or a project link) into Downloads, then inspect it.
     site: a site_key ("github:owner/repo") you picked; without it, the site with the newest version is used."""
+    need = no_loader(load_tracked()["paths"])
+    if need:
+        return {"ok": False, "msg": "Not downloaded: " + need}
     m = None
     if link:
         source = _source_from_link(link)
@@ -7248,6 +7471,8 @@ def cmd_launchers(args):
         print("%-5s %-16s %-18s %-9s %s" % ("MAIN" if x["main"] else "", x["id"], x["name"], x["version"], x["folder"] or "not found"))
         if x["folder"]:
             print("%-22s .dll mods %s | .asi mods %s | plugins and scripts %s" % ("", x["places"]["mods"], x["places"]["asi"], x["places"]["vise"]))
+        for t in x.get("say") or []:
+            print("%-22s %s" % ("", t))
 
 
 def main():

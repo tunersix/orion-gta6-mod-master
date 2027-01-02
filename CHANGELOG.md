@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.0 (2027-01-01)
+
+- CNF is a launcher Orion knows. It's found in `%LOCALAPPDATA%\cnf\bin` or in Americas Launcher's `runners` folder (an unpacked
+  download anywhere else: Settings > Launchers > CNF > Find it), shows its build number, and can be the main launcher. An entry for
+  `cnf.exe` that was added by hand gets the right folders. While `cnf.exe` runs, nothing is changed, as with the other launchers.
+- CNF starts no mods by itself. Without a mod loader beside `cnf.exe`, Orion refuses to install, copy or switch on mods there and
+  says what is missing; mods that are already there are shown as not started. It knows cnf-loader by its file (the releases up to
+  0.3.6 by version) and reads and undoes the `.disabled` of cnf-loader's own manager.
+- VISE alone is enough for its plugins and scripts in CNF, not for the .dll and .asi mods in CNF's mods folder. Those say that they
+  need cnf-loader.
+- cnf-loader and CNF's DLC pack are both called `avrt.dll`. Orion tells them apart, never puts one there itself, and refuses a
+  download with either as a mod, with a word about the one it would replace.
+- Notes on mods that fail in CNF: NativeFirstPerson 0.7.1, Valoria Weather 0.4.4, JF PC Native Controls up to 1.6.0, ViceGaragePics
+  0.4.1, and VISE's texture plugin without cnf-loader 0.3.6.
+- A copy of a mod that was built for CNF doesn't count as different, and neither Copy nor Update loader replaces it. With CNF as
+  the main launcher, Copy doesn't bring such a build into another launcher either.
+- `https://github.com/scarlettdoppler/cnf-loader` can be watched like a mod: Orion shows the version you have and the newest one.
+- Mods for VIper are recognised (a .dll with VIper's own table). Only VIper's loader starts them, so their status says "needs VIper"
+  until VIper is there.
+- libertycity.net: a mod's version comes from the page's own list, the brackets in its title or the name of the file, and its date is
+  the day of the upload, not of the last edit of the page. gta6-mods.fr: "Version V3.9" is read too.
+- Lists are quicker when two launchers share the files of a mod.
+- `tests\cnf_test.py`: checks for all of this on made-up folders.
+
 ## 1.2.1 (2026-12-31)
 
 - Runner news reads PortWatch's own site: the copy of its list on GitHub stopped on 2026-12-11. The launchers on this PC

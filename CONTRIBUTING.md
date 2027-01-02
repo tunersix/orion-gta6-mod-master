@@ -14,8 +14,9 @@ Thanks for helping. Issues and pull requests are welcome.
 - **Check before sending**:
 
   ```bat
-  py -3 -I -m py_compile gta6tools.py modscan.py app\Orion.pyw
+  py -3 -I -m py_compile gta6tools.py launchers.py cnf_launcher.py modscan.py app\Orion.pyw
   py -3 gta6tools.py paths
+  py -3 -I tests\cnf_test.py
   ```
 
 - The Vodka patch in `patches/` is GPL-3.0-or-later; contributions to it are under that license, everything else

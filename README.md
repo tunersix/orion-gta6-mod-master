@@ -35,9 +35,15 @@ when they update, installs new ones after a safety check, and switches them on a
   offers the newest version, or lets you pick the site.
 - **Repos**: a combined, searchable list of new mods from all of those sites. The same mod on GitHub / GTAHub and
   gta6-mods.fr is one card.
-- **Several launchers**: with Tequila or Darner next to your main runner, a switch at the top of My mods shows each one's
+- **Several launchers**: with Tequila, Darner or CNF next to your main runner, a switch at the top of My mods shows each one's
   own mods, on/off switches and presets. Copy a mod from the main runner with one click; the main one is never changed by
   the others' switches.
+- **CNF** starts no mods by itself: they need a mod loader beside `cnf.exe`, such as
+  [cnf-loader](https://github.com/scarlettdoppler/cnf-loader) (a project of its own, not part of Orion). Until one is there, Orion says
+  so and puts nothing into CNF. With it, mods are switched, copied and installed as in the other launchers, mods known to fail in
+  CNF carry a note, and Copy never replaces a build of a mod made for CNF with the usual one, or the other way round. VISE alone
+  starts its plugins and scripts in CNF, but nothing in the mods folder: Orion says which mods that leaves out. cnf-loader and CNF's
+  DLC pack are both files called `avrt.dll`, and only one can be there: Orion tells them apart and never touches either.
 - **Your choice of main launcher** (Settings > Launchers): new mods and updates go into the main one. Changing it keeps
   every mod on or off as it is in each launcher and leaves the old one's folder alone, and it can be taken back. A
   launcher Orion doesn't know can be added there: pick its program and say where it keeps its mods.
@@ -130,7 +136,7 @@ A mod in `tracked.json` has one `source` and, if it's on other sites too, a list
 (`{"github": "owner/repo"}`, `{"gta6modsfr": "mod-slug"}`, ...).
 
 Folder settings (`paths`): `game`, `runner` (the folder with `vodka.exe`), `larp_mods` (the runner's own `.dll`
-mod folder), `achievements_dir`, `downloads`, `mod_backups`, `tequila` and `darner` (optional, other launchers), `runner_source` (optional, for car support),
+mod folder), `achievements_dir`, `downloads`, `mod_backups`, `tequila`, `darner` and `cnf` (optional, other launchers; CNF's is its `bin` folder), `runner_source` (optional, for car support),
 `americas_exe` (optional), `main` (the main launcher's id: `runner` and `larp_mods` are then its folders). Launchers you
 added are in `launchers` (`{"<id>": {"name", "exe", "mods", "asi", "vise", "loader"}}`). Environment variables like `%LOCALAPPDATA%` work in them.
 

@@ -517,6 +517,9 @@ class Api:
                 return {"ok": False, "msg": "Wait for the update check to finish."}
         plan = T.load_json(os.path.join(T.INSTALLS, os.path.basename(sid or ""), "plan.json"), None) or {}
         who = L.current()
+        if who and who.needs():   # (it would only go into the main launcher, which isn't the one on screen)
+            return {"ok": False, "msg": "Not installed: %s To put it in %s, show %s at the top first." % (who.needs(), who.main_name, who.main_name),
+                    "updates": self._view()}
         had = {m["name"] for m in T.load_tracked()["mods"]}
         r = self._job("install", lambda p: T.install_apply(sid, name, bool(force)))
         if "error" in r:

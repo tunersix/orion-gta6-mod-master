@@ -235,7 +235,7 @@ async function call(name, ...args){
 }
 
 // ------------------------------------------------------------------ launchers: whose mods My mods shows (the switch at its top)
-const LCOL = {vodka:"#7fb6ff", tequila:"#f0c46c", darner:"#3fd0c9"}, LMORE = ["#b99bff","#ff8f6b","#7ad48a","#ff5fa2"];
+const LCOL = {vodka:"#7fb6ff", tequila:"#f0c46c", darner:"#3fd0c9", cnf:"#ff9ec4"}, LMORE = ["#b99bff","#ff8f6b","#7ad48a","#ff5fa2"];
 const launchers = () => (S.updates && S.updates.launchers) || [];
 const multi = () => launchers().length > 1;
 const shownL = () => launchers().find(l => l.id === S.updates.launcher) || null;   // the one whose rows are on screen
@@ -243,6 +243,7 @@ const isSide = () => { const l = shownL(); return !!l && !l.main; };            
 const mainName = () => (S.updates && S.updates.main_name) || "your main launcher";
 const lName = () => (shownL() || {}).name || mainName();
 const inL = () => multi() ? " in " + lName() : "";                                 // " in Tequila", or nothing with one launcher
+const needL = () => (shownL() || {}).need || "";                                   // why no mod would start in it (CNF without a mod loader)
 const closeFirst = () => S.gameName ? "Close " + S.gameName + " first" : "Close the game first";
 function lColor(l){
   const known = x => LCOL[String(x.id).toLowerCase()] || LCOL[String(x.name).toLowerCase()];
@@ -251,7 +252,7 @@ function lColor(l){
 function launcherBar(){
   return multi() ? `<div class="lseg" role="group" aria-label="Whose mods to show">${launchers().map(l => {
     const on = l.id === (S.using ? S.wantL : S.updates.launcher), run = S.gameName !== undefined ? S.game && S.gameName === l.name : l.running;
-    return `<button class="${on ? "on" : ""}" style="--c:${lColor(l)}" data-act="launcher" data-id="${esc(l.id)}" aria-pressed="${on}" title="${esc((on ? "Showing " : "Show ") + l.name + "'s mods" + (l.folder ? "\n" + l.folder : ""))}">${on && S.using ? '<span class="spin"></span>' : ""}<b>${esc(l.name)}</b><small>${esc(l.version || "")}</small>${run ? '<span class="run" role="img" aria-label="running" title="Running now"></span>' : ""}<small class="cnt">${l.parked ? "all off" : esc(l.on ?? 0) + " on"}</small></button>`; }).join("")}</div>` : "";
+    return `<button class="${on ? "on" : ""}" style="--c:${lColor(l)}" data-act="launcher" data-id="${esc(l.id)}" aria-pressed="${on}" title="${esc((on ? "Showing " : "Show ") + l.name + "'s mods" + (l.folder ? "\n" + l.folder : ""))}">${on && S.using ? '<span class="spin"></span>' : ""}<b>${esc(l.name)}</b><small>${esc(l.version || "")}</small>${run ? '<span class="run" role="img" aria-label="running" title="Running now"></span>' : ""}<small class="cnt">${l.parked ? "all off" : l.need ? "no loader" : esc(l.on ?? 0) + " on"}</small></button>`; }).join("")}</div>` : "";
 }
 function renderLaunch(){   // the switch, its colour and the footer button; keeps the keyboard focus on the switch
   const el = $("#tab-updates"), bar = $("#lbar"), l = launchers().find(x => x.id === (S.using ? S.wantL : S.updates.launcher));
@@ -315,6 +316,14 @@ function launcherBtns(){   // My mods' toolbar
 function parkedBanner(){
   const l = shownL(); if(!l || !multi() || !l.parked) return "";
   return `<div class="alert warn"><b class="up">All of ${esc(l.name)}'s mods are switched off.</b> <span class="note">Nothing was deleted.</span><div class="btns"><button class="primary" data-act="unpark-all" title="${esc(S.game ? closeFirst() : `Switch ${l.name}'s mods back on`)}" ${locked()}>Put them back</button></div></div>`;
+}
+
+function loaderBanner(){   // CNF starts no mods by itself: what is missing, or which loader is there and what to look out for
+  const l = shownL(); if(!l || l.need === undefined || l.parked) return "";
+  const look = (l.look || []).map(t => `<div class="note">${esc(t)}</div>`).join(""), parts = l.parts || [];
+  if(l.need) return `<div class="alert warn"><b class="up">No mod starts in ${esc(l.name)} yet.</b> <span class="note">${esc(l.need)}</span>${look}<div class="btns"><a href="${esc(l.page)}">Open cnf-loader's page</a></div></div>`;
+  return (look ? `<div class="alert warn"><b class="up">Look out in ${esc(l.name)}:</b>${look}</div>` : "")
+    + `<div class="note" style="margin:0 2px 10px">${esc(l.name)}'s mods are started by ${esc(parts[0])}.${parts.length > 1 ? ` Also there: ${esc(parts.slice(1).join(", "))}.` : ""}</div>`;
 }
 
 // ------------------------------------------------------------------ tabs
@@ -415,7 +424,8 @@ const renderCatalog = renderMods, renderCatList = renderModList;
 // ------------------------------------------------------------------ my mods (manager)
 const SORTS = [["recent","Recently updated"],["changed","Changed on this PC"],["updates","Updates first"],["name","Name"]];
 const GROUPS = [["app","Apps"],["on","On"],["off","Turned off"],["none","Watching (not installed)"]];
-const groupsNow = () => isSide() ? GROUPS.concat([["absent", `In ${mainName()}, not in ${lName()}`]]) : GROUPS.concat([["other", `Not for ${mainName()} (kept, not used)`]]);
+const groupsNow = () => GROUPS.map(g => g[0] === "on" && needL() ? ["on", "There, but not started"] : g)
+  .concat(isSide() ? [["absent", `In ${mainName()}, not in ${lName()}`]] : [["other", `Not for ${mainName()} (kept, not used)`]]);
 // a launcher that isn't the main one: car packs that only work in the main one are left out (hidden_note says how many)
 const rowsNow = () => isSide() ? S.updates.rows.filter(r => !(r.car_pack && r.only)) : S.updates.rows;
 const tms = iso => iso ? new Date(iso).getTime() : 0;
@@ -429,10 +439,11 @@ function sortRows(rows){
   return rows.slice().sort((a,b) => by(a,b) || a.name.localeCompare(b.name));
 }
 function swCell(r){
-  const lock = S.game ? closeFirst() : (r.state === "mixed" && !(isSide() && r.can_toggle) ? "Some files are on and some off: put them all back one way by hand" : r.state === "missing" ? "Its files are gone" : "");
+  const need = r.state !== "on" && needL() ? `${lName()} needs a mod loader first: see the note above` : "";
+  const lock = S.game ? closeFirst() : need || (r.state === "mixed" && !(isSide() && r.can_toggle) ? "Some files are on and some off: put them all back one way by hand" : r.state === "missing" ? "Its files are gone" : "");
   return r.group === "app" ? '<span class="tag src" title="Apps can\'t be switched off here">app</span>'
        : r.only ? '<span class="meta" title="No switch here">-</span>'
-       : r.state ? `<label class="switch" title="${esc(lock || (r.state === "absent" ? `Turn on${inL()} (copies it from ${mainName()})` : (r.state==="on" ? "Turn off" : "Turn on") + inL()))}"><input type="checkbox" data-toggle="${esc(r.name)}" ${r.state==="on"?"checked":""} ${(!r.can_toggle || S.game || S.toggling)?"disabled":""}><span></span></label>`
+       : r.state ? `<label class="switch" title="${esc(lock || (r.state === "absent" ? `Turn on${inL()} (copies it from ${mainName()})` : (r.state==="on" ? "Turn off" : "Turn on") + inL()))}"><input type="checkbox" data-toggle="${esc(r.name)}" ${r.state==="on"?"checked":""} ${(!r.can_toggle || S.game || S.toggling || need)?"disabled":""}><span></span></label>`
        : '<span style="width:40px"></span>';
 }
 function badgeLine(c){   // full-detail packs 1.1+: badge pictures that live in the game's texture stores
@@ -556,8 +567,8 @@ function renderUpdates(){
   h += `<div class="toolbar"><input type="text" id="mmQ" placeholder="Search your mods..." value="${esc(S.mq)}" style="width:240px">
     <label class="note">Sort <select id="mmSort">${SORTS.map(([k,l]) => `<option value="${k}" ${S.sort===k?"selected":""}>${l}</option>`).join("")}</select></label>
     <label class="note"><input type="checkbox" id="mmUps" ${S.onlyUps?"checked":""}> Only updates</label><span class="grow"></span>
-    <span class="note">${nOn} on · ${nOff} off${nAbs ? ` · ${nAbs} not in ${esc(lName())}` : ""}${S.game ? ' · <span class="up">close ' + esc(S.gameName || "the game") + ' to switch mods</span>' : ""}</span></div>`;
-  h += parkedBanner() + presetBar();
+    <span class="note">${nOn} ${needL() ? "there, not started" : "on"} · ${nOff} off${nAbs ? ` · ${nAbs} not in ${esc(lName())}` : ""}${S.game ? ' · <span class="up">close ' + esc(S.gameName || "the game") + ' to switch mods</span>' : ""}</span></div>`;
+  h += parkedBanner() + loaderBanner() + presetBar();
   h += `<div class="summary">${ups.length ? `<b class="up">${ups.length} update${ups.length>1?"s":""} available</b>` : '<b class="ok">Everything you have is up to date</b>'}${bad.length ? ` <span class="bad">· ${bad.length} couldn't be checked</span>` : ""}${nCopy ? ` <span class="note">· ${nCopy} differ${nCopy > 1 ? "" : "s"} from ${esc(mainName())}'s copy</span>` : ""}${u.comparing ? ` <span class="note">· <span class="spin"></span>still comparing files with ${esc(mainName())}'s copies</span>` : ""}</div>`;
   if(carsLost() && !side) h += `<div class="alert warn"><b class="bad">Vodka lost car support.</b> <span class="note">A Vodka update rebuilt it without the car-pack feature, so ${S.cars.packs.map(esc).join(", ")} ${S.cars.packs.length>1?"show their stock cars":"shows the stock car"} in game.</span><div class="btns">${carsBtn(false)}</div></div>`;
   h += (multi() ? '<div class="lline"></div>' : "") + '<div id="mmList"></div>' + (side && u.hidden_note ? `<div class="note" style="margin:14px 2px 0">${esc(u.hidden_note)}</div>` : "");
@@ -809,7 +820,7 @@ function launchersPanel(){
     <div class="note">New mods and updates go into the main launcher. Changing it keeps every mod on or off as it is in each launcher, and changes nothing in the old one's folder.${S.game ? ` <b>${esc(closeFirst())} to change it.</b>` : ""}</div>
     ${v.undo ? `<div class="note" style="margin-top:6px">Changed from ${esc(v.undo.from)} ${ago(v.undo.when)}. <button class="small ghost" data-act="l-undo" ${dis}>Take it back</button></div>` : ""}
     ${v.launchers.map(l => `<div class="setting folder"><div class="txt"><b>${esc(l.name)}</b> ${l.main ? '<span class="tag trk">main</span>' : ""} <span class="meta">${esc(l.version || "")}</span>
-      <div>${l.folder ? esc(l.folder) : `Not found on this PC (${esc(l.exe)})`}</div>
+      <div>${l.folder ? esc(l.folder) : `Not found on this PC (${esc(l.exe)})`}</div>${(l.say || []).map(t => `<div class="fmsg up">${esc(t)}</div>`).join("")}
       <div class="fpath">${l.main || !l.folder ? "" : `<button class="small" data-act="l-main" data-id="${esc(l.id)}" ${dis}>Make it the main launcher</button>`}
         ${l.main ? "" : `<button class="small ghost" data-act="l-folder" data-id="${esc(l.id)}" ${dis}>${l.folder ? "Change folder..." : "Find it..."}</button>`}
         ${l.custom && !l.main ? `<button class="small ghost danger" data-act="l-remove" data-id="${esc(l.id)}" ${dis}>Remove from the list</button>` : ""}</div></div></div>`).join("")}
